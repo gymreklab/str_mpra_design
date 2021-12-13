@@ -1,0 +1,514 @@
+---
+title: "Various summaries on selected TSS/STR pairs"
+date: "`r format(Sys.time(), '%d %B %Y')`"
+output: 
+  html_document:
+      df_print: paged
+      code_folding: hide
+      toc: true
+      toc_float: true
+      number_sections: true
+---
+
+<!-- Set with output width -->
+<style type="text/css">
+div.main-container {
+    max-width: 1800px;
+}
+.col-md-3 {
+    width: 20%;
+}
+h1 {font-size: 2em}
+h2 {font-size: 1.5em}
+h3 {font-size: 1.17em}
+h4 {font-size: 1.12em}
+h5 {font-size: 0.83em}
+h6 {font-size: 0.75em}
+</style>
+
+```{r setup, include=FALSE}
+    # options
+    knitr::opts_chunk$set(echo = TRUE)
+    options(stringsAsFactors = FALSE)
+
+    # libraries
+    library(tidyverse)
+    library(cowplot)
+    library(fs)
+    library(ggrepel)
+    library(flextable)
+    # library(jsonlite)
+    # library(ggbeeswarm)
+    # library(ggh4x)
+    # library(ggforce)
+```
+
+# Functions
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    # summary funciton for TSS and STR pairs
+    tss_gene_smry = function(tx_info, tss_str_pairs) {
+	# number of strs for a given window
+	str_counts = tss_str_pairs %>% pull(str_id) %>% unique %>% length
+
+	# gene coverage for a given window
+	# some genes may not have an STR within a certain window
+	gene_cov = tx_info %>% 
+	    select(gene_id) %>%
+	    left_join(tss_str_pairs %>% 
+			distinct(gene_id) %>%
+			mutate(in_set = TRUE), by = c('gene_id')) %>%
+	    mutate(in_set = replace_na(in_set, FALSE)) %>%
+	    count(in_set) %>%
+	    mutate(prop = n/sum(n)) %>%
+	    ungroup %>%
+	    filter(in_set) %>%
+	    pull(prop)
+
+	# number of genes per str -> proportion of strs that are within a given window of multiple genes
+	genes_per_str = tss_str_pairs %>%
+	    group_by(str_id) %>%
+	    summarise(n_genes_per_str = gene_id %>% unique %>% length, .groups = 'drop')
+	str_redund = genes_per_str %>%
+	    count(n_genes_per_str, name = 'n_strs') %>%
+	    mutate(prop = n_strs/sum(n_strs)) %>%
+	    filter(n_genes_per_str > 1) %>%
+	    summarise(str_redund = sum(prop), .groups = 'drop') %>%
+	    pull(str_redund)
+
+	# number of strs per gene
+	strs_per_gene = tss_str_pairs %>%
+	    group_by(gene_id) %>%
+	    summarise(n_strs_per_gene = str_id %>% unique %>% length, .groups = 'drop')
+	avg_strs_per_gene = strs_per_gene %>%
+	    summarise(avg_strs_per_gene = mean(n_strs_per_gene), .groups = 'drop') %>%
+	    pull(avg_strs_per_gene)
+
+	# combine summary
+	tibble(n_str = str_counts, gene_cov = gene_cov, str_redund = str_redund, avg_strs_per_gene = avg_strs_per_gene)
+    }
+
+```
+
+# Load list of selected STR/TSS pairs
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    # read TSS/STR pairs
+    tss_str_pairs = readRDS('../data/tss_str_pairs.rds')
+
+    # also load list of filtered transcripts
+    tx_info = readRDS('../data/filt_tx_info.rds')
+```
+
+# Load STR reference sets
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    ref_files = list(hg38 = 'hg38.hipstr_reference.bed.gz', 
+		     mm10 = 'mm10.hipstr_reference.bed.gz')
+
+    # read reference STR sets
+    ref_strs = map_df(ref_files, ~read_tsv(path('../data', .x), 
+					col_names = c('chr', 'pos', 'end', 'motif_len', 'nrep_ref', 'id', 'motif'),
+					col_types = cols(chr = 'c', nrep_ref = 'd', id = 'c', motif = 'c', .default = 'i')), 
+		      .id = 'organism')
+
+    # subset chromsomes
+    ref_strs = ref_strs %>% filter(chr %in% str_c('chr', 1:23))
+```
+
+# Join motif information onto STR/TSS pairs
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    tss_str_pairs = tss_str_pairs %>%
+	left_join(ref_strs %>% select(organism, id, motif, motif_len, nrep_ref), by = c('organism', 'str_id' = 'id')) %>%
+	mutate(rep_len = motif_len*nrep_ref)
+```
+
+# STR/TSS pair summary
+
+#. "STR redundancy": proportion of STRs in set which are within window of multiple genes
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    # calculate summary statistics on selected TSS/STR pairs
+    tss_str_pairs %>% 
+	select(organism, gene_id, str_id) %>%
+	nest(tss_str_pairs = !c(organism)) %>%
+	group_by(organism) %>%
+	summarise(smry = map(tss_str_pairs, ~tss_gene_smry(tx_info, .x)), .groups = 'drop') %>%
+	unnest(smry)
+```
+
+# Check motif length distribution
+
+#. Reference set vs. selected STRs
+
+```{r echo=FALSE, fig.width = 9, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    p = bind_rows(
+	    ref_strs %>% mutate(set = 'all'),
+	    ref_strs %>% 
+		semi_join(tss_str_pairs %>% distinct(organism, str_id), by = c('organism', 'id' = 'str_id')) %>%
+		mutate(set = 'selected')
+	) %>%
+        count(organism, set, motif_len) %>%
+	group_by(organism, set) %>%
+	mutate(prop = n/sum(n)) %>%
+	ggplot(aes(motif_len, prop, fill = set)) + 
+	geom_bar(stat = 'identity', position = 'dodge') +
+	scale_fill_brewer(palette = 'Set1') + 
+	facet_wrap(~organism) + 
+	theme_half_open() +
+	scale_x_continuous(breaks = scales::breaks_width(width = 1))
+    p
+    ggsave('test.pdf', p, w = 9, h = 4)
+
+```
+
+# Check on distribution by chromosome
+
+```{r echo=FALSE, fig.width = 9, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    p = bind_rows(
+	    ref_strs %>% mutate(set = 'all'),
+	    ref_strs %>% 
+		semi_join(tss_str_pairs %>% distinct(organism, str_id), by = c('organism', 'id' = 'str_id')) %>%
+		mutate(set = 'selected')
+	) %>%
+        count(organism, set, chr) %>%
+	group_by(organism, set) %>%
+	mutate(prop = n/sum(n)) %>%
+	mutate(chr = fct_relevel(chr, str_c('chr', 1:22))) %>%
+	ggplot(aes(chr, prop, fill = set)) + 
+	geom_bar(stat = 'identity', position = 'dodge') +
+	scale_fill_brewer(palette = 'Set1') + 
+	facet_wrap(~organism) + 
+	theme_half_open() +
+	theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5))
+    p
+    ggsave('test.pdf', p, w = 9, h = 4)
+
+```
+
+# Check on STR reference lengths
+
+#. Has an impact on context if we only have ~175 bp of probe dedicated to STR + genomic context
+
+```{r echo=FALSE, fig.width = 9, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    p = tss_str_pairs %>%
+	distinct(organism, str_id, rep_len) %>%
+	ggplot(aes(rep_len)) + 
+	geom_rug() + 
+	geom_histogram(bins = 50) +
+	facet_wrap(~organism) + 
+	theme_half_open()
+    p
+    ggsave('test.pdf', p, w = 9, h = 4)
+
+```
+
+# Which motifs are the longest?
+
+#. Dinucs dominate
+
+```{r echo=FALSE, fig.width = 8, fig.height = 5, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    by_motif_smry = tss_str_pairs %>%
+	distinct(organism, str_id, motif_len, rep_len) %>%
+	# filter(rep_len > 500, motif_len == 2)
+	mutate(size_bin = cut(rep_len, breaks = c(1, 100, 200, 300, 500, 2000, Inf))) %>%
+	count(organism, size_bin, motif_len) %>%
+	mutate(motif_len = as.factor(motif_len))
+    p = by_motif_smry %>%
+	ggplot(aes(size_bin, n, fill = motif_len)) + 
+	geom_bar(stat = 'identity', position = 'fill') + 
+	geom_text(aes(label = n), position = position_fill(0.5), size = 3) + 
+	scale_fill_brewer(palette = 'Dark2') + 
+	facet_wrap(~organism, nrow = 1) +
+	theme_half_open() + 
+	theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5), 
+	      legend.position = 'bottom')
+    p
+    ggsave('test.pdf', p, w = 8, h = 5)
+
+```
+
+# Examples of long dinucs
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    tss_str_pairs %>%
+	distinct(organism, str_id, str_chr, str_pos, str_end, motif, motif_len, rep_len) %>%
+	filter(rep_len > 200, motif_len == 2, !str_detect(motif, '/')) %>%
+	group_by(organism) %>%
+	slice_sample(n = 3)
+```
+
+# Extra long STRs will have to be dropped at some point
+
+#. Others are more well behaved
+
+```{r echo=FALSE, fig.width = 9, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE, warning = FALSE}
+    p = tss_str_pairs %>%
+	distinct(organism, str_id, rep_len) %>%
+	ggplot(aes(rep_len)) + 
+	geom_histogram(bins = 50) +
+	facet_wrap(~organism) + 
+	scale_x_continuous(limits = c(0, 175)) + 
+	theme_half_open()
+    p
+    ggsave('test.pdf', p, w = 9, h = 4)
+
+```
+
+# Estimate size distribution of variants for +/- 5 copies
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    copy_var = 5
+```
+
+#. Number of copies +/- `r copy_var`
+#. Will need to censor down to zero copies if smallest allele is negative
+#. Upper limit on scale is 175 bp
+
+```{r echo=FALSE, fig.width = 9, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE, warning = FALSE}
+    mock_construct = tss_str_pairs %>%
+	filter(rep_len <= 175) %>%
+	distinct(organism, str_id, nrep_ref, motif_len, rep_len) %>%
+	mutate(small = ceiling(nrep_ref)*motif_len-copy_var*motif_len,
+	       medi  = ceiling(nrep_ref)*motif_len,
+	       large = ceiling(nrep_ref)*motif_len+copy_var*motif_len) %>%
+	select(organism, str_id, motif_len, nrep_ref, rep_len, small, medi, large)
+    p1 = mock_construct %>%
+	pivot_longer(c(small, medi, large), names_to = 'allele', values_to = 'al_len') %>%
+	ggplot(aes(al_len, fill = allele)) + 
+	geom_histogram(bins = 50) +
+	scale_fill_brewer(palette = 'Paired') + 
+	facet_wrap(~organism) + 
+	theme_half_open() + 
+	theme(legend.position = 'bottom')
+    p2 = mock_construct %>%
+	pivot_longer(c(small, medi, large), names_to = 'allele', values_to = 'al_len') %>%
+	ggplot(aes(allele, al_len, fill = allele)) + 
+	geom_boxplot() +
+	scale_fill_brewer(palette = 'Paired') + 
+	facet_wrap(~organism) + 
+	theme_half_open() + 
+	theme(legend.position = 'bottom')
+    p = plot_grid(p1, p2, axis = 'tb', align = 'h', rel_heights = c(1, 0.75))
+    p
+    ggsave('test.pdf', p, w = 9, h = 4)
+    
+    mock_construct %>%
+	pivot_longer(c(small, medi, large), names_to = 'allele', values_to = 'al_len') %>%
+	group_by(organism, allele) %>%
+	skimr::skim(al_len) %>%
+	as_tibble %>%
+	select(organism, allele, matches('numeric')) %>%
+	rename_with(cols = matches('numeric'), .fn = ~str_replace(.x, 'numeric.', ''))
+
+```
+
+# Required sequences
+
+```
+    five_prime_adapt = 'ACTGGCCGCTTGACG'
+    gibson_asisi = 'CACTGCGGCTCCTGCGATCGC'
+    bsai_recog = 'GGTCTC'
+    gibson_bsai_cut = 'TGTCGATCGCGTCGACGAAC'
+```
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    # define sequences absolutely required for the construct
+    five_prime_adapt = 'ACTGGCCGCTTGACG'
+    gibson_asisi = 'CACTGCGGCTCCTGCGATCGC'
+    bsai_recog = 'GGTCTC'
+    gibson_bsai_cut = 'TGTCGATCGCGTCGACGAAC'
+
+    # determine amount of sequence available for variant + genomic context + filler
+    # filler could be zero
+    tot_len = 230
+    min_len = list(five_prime_adapt, gibson_asisi, bsai_recog, gibson_bsai_cut) %>%
+	map(nchar) %>% unlist %>% sum
+    max_var_context_len = tot_len - min_len
+```
+
+# How big should the genomic context be?
+
+#. We have maximum of `r max_var_context_len` base pairs available for variant + genomic context + filler after including required sequences
+#. Filler could be zero length
+#. How to set amount of genomic context and filler
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    # data = mock_construct
+    var_size_smry = function(data) {
+	# data needs the following columns
+	# organism, construct_len, var_len, fller_len, tot_len, allele, context_len
+
+	# count number we'll have to throw away
+	prop_synth = data %>%
+	    filter(allele == 'large') %>%
+	    count(organism, too_large = construct_len > tot_len | context_len <= 0) %>%
+	    group_by(organism) %>%
+	    mutate(prop = n/sum(n)) %>%
+	    filter(!too_large) %>%
+	    select(organism, prop_synth = prop)
+
+	# calculate the distribution of size of repeat relative to size of context
+	size_distros = data %>%
+	    filter(construct_len <= tot_len, context_len != 0) %>%
+	    group_by(organism) %>%
+	    summarise(var__to__context = mean(var_len/context_len), 
+		      sd_a = sd(var_len/context_len),
+		      var_context__to__probe = mean((var_len+context_len)/tot_len),
+		      sd_b = sd((var_len+context_len)/tot_len),
+		      max_filler_len = max(filler_len),
+		      var_context_len = mean(var_len+context_len),
+		      sd_c = sd(var_len+context_len),
+		      .groups = 'drop') %>%
+	    mutate(var__to__context       = sprintf('%0.2f (%0.2f)', var__to__context, sd_a),
+		   var_context__to__probe = sprintf('%0.2f (%0.2f)', var_context__to__probe, sd_a),
+		   var_context_len = sprintf('%0.2f (%0.2f)', var_context_len, sd_c),
+		   ) %>%
+	    select(!c(sd_a, sd_b, sd_c))
+
+	# output
+	size_distros %>%
+	    left_join(prop_synth, by = 'organism')
+    }
+
+```
+
+## Constant context length for all strs
+
+`context_len == X` for each str
+
+#. Pro: simpler to design
+#. Con: ratio of variant to context changes
+#. Con: ratio of (variant + context) to probe length changes
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    # consider different constant context lengths
+    # context_lens = seq(90, 120, 10) %>% set_names(.)
+    context_lens = list(
+	list(ref = 'hg38', lens = seq(90, 120, 10) %>% set_names(.)),
+	list(ref = 'mm10', lens = (seq(80, 110, 10)-10) %>% set_names(.))
+    )
+    mock_construct_smry = map_df(context_lens, function(.x) {
+	map_df(.x$lens, function(.y) {
+	    # mock up the constructs
+	    # .y = 120
+	    mock_construct = tss_str_pairs %>%
+		filter(organism == .x$ref) %>%
+		distinct(organism, str_id, nrep_ref, motif_len, rep_len) %>%
+		mutate(small = ceiling(nrep_ref)*motif_len-copy_var*motif_len,
+		       medi  = ceiling(nrep_ref)*motif_len,
+		       large = ceiling(nrep_ref)*motif_len+copy_var*motif_len) %>%
+		select(organism, str_id, motif_len, nrep_ref, rep_len, small, medi, large) %>%
+		    mutate(context_len = .y) %>%
+		pivot_longer(c(small, medi, large), names_to = 'allele', values_to = 'var_len') %>%
+		mutate(var_len = if_else(var_len < 0, 0, var_len)) %>%
+		mutate(construct_len = var_len + context_len + nchar(five_prime_adapt) + nchar(gibson_asisi) + nchar(bsai_recog) + nchar(gibson_bsai_cut)) %>%
+		mutate(filler_len = tot_len - construct_len) %>%
+		select(organism, str_id, allele, var_len, construct_len, context_len, filler_len)
+
+	    # check that a single value for context per str
+	    # mock_construct %>% distinct(organism, str_id, context_len) %>% count(organism, str_id) %>% pull(n) %>% unique
+
+	    var_size_smry(mock_construct)
+
+	}, .id = 'context_len') 
+    }) %>% mutate(context_len = as.integer(context_len)) %>% arrange(organism)
+    mock_construct_smry
+
+```
+
+## Maximum context length for each str
+
+`context_len = max_var_context_len - large` for each str
+
+#. Pro: allows for synthesis of more strs
+#. Con: ratio of variant to context changes
+    - Can have extreme cases where small strs have enormous amount of context and large strs have zero
+#. Con: ratio of (variant + context) to probe length changes
+#. A few don't pass because context length is exactly zero
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    # mock up the constructs
+    mock_construct = tss_str_pairs %>%
+	distinct(organism, str_id, nrep_ref, motif_len, rep_len) %>%
+	mutate(small = ceiling(nrep_ref)*motif_len-copy_var*motif_len,
+	       medi  = ceiling(nrep_ref)*motif_len,
+	       large = ceiling(nrep_ref)*motif_len+copy_var*motif_len) %>%
+	select(organism, str_id, motif_len, nrep_ref, rep_len, small, medi, large) %>%
+	    mutate(context_len = max_var_context_len - large) %>% 
+	pivot_longer(c(small, medi, large), names_to = 'allele', values_to = 'var_len') %>%
+	mutate(var_len = if_else(var_len < 0, 0, var_len)) %>%
+	mutate(construct_len = var_len + context_len + nchar(five_prime_adapt) + nchar(gibson_asisi) + nchar(bsai_recog) + nchar(gibson_bsai_cut)) %>%
+	mutate(filler_len = tot_len - construct_len) %>%
+	select(organism, str_id, allele, var_len, construct_len, context_len, filler_len)
+
+    # check that a single value for context per str
+    # mock_construct %>% distinct(organism, str_id, context_len) %>% count(organism, str_id) %>% pull(n) %>% unique
+
+    mock_construct_smry = var_size_smry(mock_construct) %>% arrange(organism) 
+    mock_construct_smry
+
+```
+
+## Constant ratio of variant length to genomic context
+
+`context_len/large = X`
+
+#. Pro: more comparabale str to str ... but do we need this?
+#. Con: larger proportion of strs will not be able to be synthesized
+#. Con: may require a really large filler for shorter strs
+#. Con: ratio of (variant + context) to probe length changes
+
+## (Large allele var + genomic context) = Const
+
+`context_len = X - large` for each str
+
+#. Idea is to make the variant w/ genomic context occupy the same amount of space in the probe
+    - Can't quite achieve this, b/c cannot vary genomic content across alleles of same str, so there will be variability
+#. Pro: can synthesize more strs than if context is constant
+#. Con: ratio of variant to context changes
+#. Con: ratio of (variant + context) to probe length changes
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    # consider different constant context lengths
+    # var_context_lens = (seq(130, 160, 10)-7) %>% set_names(.)
+    context_lens = list(
+	list(ref = 'hg38', lens = (seq(130, 160, 10)-7) %>% set_names(.)),
+	list(ref = 'mm10', lens = (seq(120, 150, 10)-7) %>% set_names(.))
+    )
+    mock_construct_smry = map_df(context_lens, function(.x) {
+	map_df(.x$lens, function(.y) {
+	    # mock up the constructs
+	    # .y = 160
+	    mock_construct = tss_str_pairs %>%
+		filter(organism == .x$ref) %>%
+		distinct(organism, str_id, nrep_ref, motif_len, rep_len) %>%
+		mutate(small = ceiling(nrep_ref)*motif_len-copy_var*motif_len,
+		       medi  = ceiling(nrep_ref)*motif_len,
+		       large = ceiling(nrep_ref)*motif_len+copy_var*motif_len) %>%
+		select(organism, str_id, motif_len, nrep_ref, rep_len, small, medi, large) %>%
+		    mutate(context_len = .y - large) %>%
+		pivot_longer(c(small, medi, large), names_to = 'allele', values_to = 'var_len') %>%
+		mutate(var_len = if_else(var_len < 0, 0, var_len)) %>%
+		mutate(construct_len = var_len + context_len + nchar(five_prime_adapt) + nchar(gibson_asisi) + nchar(bsai_recog) + nchar(gibson_bsai_cut)) %>%
+		mutate(filler_len = tot_len - construct_len) %>%
+		select(organism, str_id, allele, var_len, construct_len, context_len, filler_len)
+
+	    # check that a single value for context per str
+	    # mock_construct %>% distinct(organism, str_id, context_len) %>% count(organism, str_id) %>% pull(n) %>% unique
+
+	    var_size_smry(mock_construct)
+	}, .id = 'X')
+    }) %>% arrange(organism) 
+    mock_construct_smry
+
+```
+
+## Overall notes
+
+#. `context_len == X` and `context_len = X - large` are similar except for the trade-off in number of strs that can be synthesized vs variability in the ratio of variant to context length
+    - Second options gives more strs, but is larger to describe in a paper
+#. `context_len = max_var_context_len - large`: not really viable strategy, b/c too many extremes
+#. `context_len/large = X`: not sure if this is even important
+#. The simplest options is `context_len == X` with X tuned for either hg38 or mm10

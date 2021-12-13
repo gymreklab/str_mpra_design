@@ -1,0 +1,37 @@
+# analysis files
+*.pdf
+*.jpeg
+*.jpg
+*.png
+
+# images, reports and caches
+**/*.pdf
+**/*.jpeg
+**/*.jpg
+**/*.png
+**/*_cache
+**/*_files
+
+# logs
+*.log
+
+# databases
+*.sqlite
+*.rds
+
+# chain files
+*.chain
+
+# temporary files
+tmp*
+job*
+nohup*
+*.swp
+# _*
+
+# untracked data
+data/
+
+# other large files
+*.gz
+*.bed

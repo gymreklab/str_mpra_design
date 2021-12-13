@@ -1,0 +1,800 @@
+---
+title: "Generate probes based on TSS/STR pairs and check the result"
+date: "`r format(Sys.time(), '%d %B %Y')`"
+output: 
+  html_document:
+      df_print: paged
+      code_folding: hide
+      toc: true
+      toc_float: true
+      number_sections: true
+---
+
+<!-- Set with output width -->
+<style type="text/css">
+div.main-container {
+    max-width: 1800px;
+}
+.col-md-3 {
+    width: 20%;
+}
+h1 {font-size: 2em}
+h2 {font-size: 1.5em}
+h3 {font-size: 1.17em}
+h4 {font-size: 1.12em}
+h5 {font-size: 0.83em}
+h6 {font-size: 0.75em}
+</style>
+
+```{r setup, include=FALSE}
+    # options
+    knitr::opts_chunk$set(echo = TRUE)
+    options(stringsAsFactors = FALSE)
+
+    # libraries
+    library(tidyverse)
+    library(cowplot)
+    library(fs)
+    library(ggrepel)
+    library(flextable)
+    # library(jsonlite)
+    # library(ggbeeswarm)
+    library(ggh4x)
+    # library(ggforce)
+```
+
+# DNA plotting function
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    # generates a tile plot for alignment
+    plot_alig = function(seqs, caption = NULL, nrow = 5, bases = TRUE, gap_color = '#B8B8B6') {
+	# color_theme = c('A' = '#FF6D4F', 'C' = '#6E9DD2', 'G' = '#EFBE30', 'T' = '#42CEA7', '-' = '#B8B8B6', ' ' = NA)
+	color_theme = c('A' = '#FF6D4F', 'C' = '#6E9DD2', 'G' = '#EFBE30', 'T' = '#42CEA7', 
+			'-' = gap_color, 
+			' ' = gap_color,
+			'5' = gap_color,
+			'F' = gap_color,
+			'R' = gap_color,
+			'3' = gap_color
+	)
+	tidy_alig = seqs %>% str_split('', simplify = TRUE) %>% t() %>% as.data.frame %>% as_tibble %>% set_names(names(seqs))
+	tidy_alig = tidy_alig %>%
+	    mutate(pos = 1:n()) %>%
+	    mutate(row_id = cut_interval(pos, n = nrow, label = FALSE, boundary = 1)) %>%
+	    group_by(row_id) %>%
+	    mutate(pos_adj = pos - min(pos)) %>%
+	    ungroup
+	to_plt = tidy_alig %>%
+	    pivot_longer(!c(pos, row_id, pos_adj), names_to = 'seq', values_to = 'base') %>%
+	    mutate(seq = fct_relevel(seq, rev(names(seqs)))) %>%
+	    arrange(seq)
+	p = to_plt %>%
+	    ggplot(aes(pos_adj, seq)) +
+	    geom_tile(aes(fill = base), width = 0.9, height = 1) +
+	    facet_wrap(~row_id, ncol = 1) +
+	    # facet_wrap2(~row_id, ncol = 1, axes = 'all', scales = 'free_x') +
+	    scale_fill_manual(values = color_theme, breaks = c('A', 'C', 'T', 'G')) + 
+	    theme_half_open() +
+	    theme(legend.position = 'right',
+		  axis.title.x = element_blank(),
+		  axis.title.y = element_blank(),
+		  strip.text = element_blank(),
+		  plot.caption = element_text(size = 8)
+	    )
+	if (bases) {
+	    p = p + geom_text(aes(label = base), size = 3)
+	}
+	if (!is.null(caption)) p = p + labs(caption = caption)
+	return(p)
+    }
+
+    # preps probe data, then calls plot_alig to make the plot
+    plot_probe = function(alig_data, req_elems) {
+	# reference definitions
+	reffa_dir = '/projects/ps-gymreklab/resources/dbase'
+	reffas = list(
+	    hg38 = path(reffa_dir, 'human', 'hg38', 'hg38.fa'),
+	    mm10 = path(reffa_dir, 'mouse', 'mm10', 'mm10.fa')
+	)
+
+	# spacer functions
+	make_spacer = function(l, s = '-') rep(s, l) %>% str_c(collapse = '')
+
+	# get probe data
+	probe_data = alig_data$probe_data[[1]]
+
+	# add flanking sequences to probe data
+	probe_data = probe_data %>% mutate(left_flank = alig_data$left_flank, right_flank = alig_data$right_flank)
+
+	# we want to align the three alleles to each other
+	# need to insert spacers for the small and central allele in the repeat sequence
+	
+	# make spacers 
+	probe_data = probe_data %>%
+	    mutate(repeat_filler = map_chr(filler_len, ~make_spacer(.x)),
+		   filler_filler = map_chr(max(filler_len) - filler_len, ~make_spacer(.x)))
+	# probe_data %>% pull(repeat_filler)
+	# probe_data %>% pull(filler_filler)
+
+	# first, replace right flank in the variant+context sequence with the repeat_filler+right_flank
+	probe_data = probe_data %>%
+	    mutate(alig_var_context = pmap_chr(list(var_context_seq, right_flank, repeat_filler),
+					       function(.x, .y, .z) str_replace(.x, .y, str_c(.z, .y))))
+	# probe_data %>% pull(var_context_seq)
+	# probe_data %>% pull(alig_var_context)
+
+	# second, replace the GIBSON_ASISI sequence in probe sequence with GIBSON_ASISI + filler_filler
+	probe_data = probe_data %>%
+	    mutate(probe_seq = pmap_chr(list(probe_seq, filler_filler),
+					# function(.x, .y) str_replace(.x, GIBSON_ASISI, str_c(GIBSON_ASISI, .y))))
+					function(.x, .y) str_replace(.x, req_elems$BSAI_RECOG, str_c(.y, req_elems$BSAI_RECOG))))
+
+	# third replace variant+context sequence in the probe sequence with the aligned variant+context
+	probe_data = probe_data %>%
+	    mutate(alig_probe = pmap_chr(list(probe_seq, var_context_seq, alig_var_context), 
+					function(.x, .y, .z) str_replace(.x, .y, .z)))
+
+	# extract sequences and names
+	seqs = probe_data %>% pull(alig_probe) %>% set_names(probe_data %>% pull(allele))
+	seqs = seqs[c('ref', 'm5', 'p5')]
+
+	# extract the reference
+	ref = str_c(make_spacer(nchar(req_elems$FIVE_PRIME_ADAPT)),
+		    str_replace(alig_data$seq, 
+				alig_data$right_flank, 
+				str_c(probe_data %>% filter(allele == 'ref') %>% pull(repeat_filler), alig_data$right_flank)
+				),
+		    make_spacer(nchar(req_elems$GIBSON_ASISI)),
+		    make_spacer(nchar(req_elems$BSAI_RECOG)),
+		    probe_data %>% filter(allele == 'p5') %>% pull(filler_filler),
+		    make_spacer(nchar(req_elems$GIBSON_BSAI_CUT)))
+
+	# labels
+	large_allele = probe_data %>% filter(allele == 'p5') %>% pull(var_context_seq)
+	large_allele = str_replace_all(large_allele, alig_data$left_flank, '')
+	large_allele = str_replace_all(large_allele, alig_data$right_flank, '')
+	text_lab = str_c(
+	    make_spacer(nchar(req_elems$FIVE_PRIME_ADAPT), '5'),
+	    make_spacer(nchar(alig_data$left_flank), 'F'),
+	    make_spacer(nchar(large_allele), 'R'),
+	    make_spacer(nchar(alig_data$right_flank), 'F'),
+	    make_spacer(nchar(req_elems$GIBSON_ASISI), '3'),
+	    make_spacer(nchar(req_elems$BSAI_RECOG), '3'),
+	    make_spacer(nchar(probe_data %>% filter(allele == 'p5') %>% pull(filler_filler)), '3'),
+	    make_spacer(nchar(req_elems$GIBSON_BSAI_CUT), '3')
+	)
+
+	# put sequences in an array
+	seqs = c(REF = ref, seqs, elem = text_lab)
+       
+	# query the str itself again from reference as a check
+	padd = 3
+	locus = alig_data %>% 
+	    select(organism, str_chr, str_pos, str_end) %>%
+	    mutate(locus     = sprintf('%s:%d-%d', str_chr, str_pos, str_end),
+		   locus_pad = sprintf('%s:%d-%d', str_chr, str_pos-padd, str_end+padd))
+	cmd = sprintf('samtools faidx %s %s', reffas[[locus$organism]], locus$locus_pad)
+	rep_from_ref = read_lines(pipe(cmd))
+	rep_from_ref = rep_from_ref[2] %>% str_to_upper
+	rep_from_ref = str_c(str_sub(rep_from_ref,  1,  padd) %>% str_to_lower,
+			     str_sub(rep_from_ref,  padd+1, -padd-1),
+			     str_sub(rep_from_ref, -padd, -1) %>% str_to_lower)
+
+	# make a caption
+	caption = sprintf('str_id: %s\nmotif: %s\nnrep_ref: %0.1f\nlocus: %s; %dbp\nrepeat (+/-%d): %s; %dbp', 
+			  alig_data$id, 
+			  alig_data$motif, 
+			  alig_data$nrep_ref,
+			  locus$locus,
+			  locus$str_end - locus$str_pos + 1,
+			  padd,
+			  rep_from_ref,
+			  nchar(rep_from_ref) - 6
+	)
+
+	# plot
+	p = plot_alig(seqs, caption = caption, nrow = 3, bases = TRUE)
+	p
+    }
+    
+    # for highlighting text matches
+    highlight_match = function(string, pattern) {
+	str_replace_all(string, pattern, black$bgYellow(pattern)) %>% str_c(., '\n') %>% cat
+    }
+
+```
+
+# Probe summary functions
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    # summary funciton for TSS and STR pairs
+    tss_gene_smry = function(tx_info, tss_str_pairs) {
+	# number of strs for a given window
+	str_counts = tss_str_pairs %>% pull(str_id) %>% unique %>% length
+
+	# gene coverage
+	# some genes may not have an STR within a certain window
+	gene_cov = tx_info %>% 
+	    select(gene_id) %>%
+	    left_join(tss_str_pairs %>% 
+			distinct(gene_id) %>%
+			mutate(in_set = TRUE), by = c('gene_id')) %>%
+	    mutate(in_set = replace_na(in_set, FALSE)) %>%
+	    count(in_set) %>%
+	    mutate(prop = n/sum(n)) %>%
+	    ungroup %>%
+	    filter(in_set) %>%
+	    pull(prop)
+
+	# number of genes per str -> proportion of strs that are within a given window of multiple genes
+	genes_per_str = tss_str_pairs %>%
+	    group_by(str_id) %>%
+	    summarise(n_genes_per_str = gene_id %>% unique %>% length, .groups = 'drop')
+	str_redund = genes_per_str %>%
+	    count(n_genes_per_str, name = 'n_strs') %>%
+	    mutate(prop = n_strs/sum(n_strs)) %>%
+	    filter(n_genes_per_str > 1) %>%
+	    summarise(str_redund = sum(prop), .groups = 'drop') %>%
+	    pull(str_redund)
+
+	# number of strs per gene
+	strs_per_gene = tss_str_pairs %>%
+	    group_by(gene_id) %>%
+	    summarise(n_strs_per_gene = str_id %>% unique %>% length, .groups = 'drop')
+	avg_strs_per_gene = strs_per_gene %>%
+	    summarise(avg_strs_per_gene = mean(n_strs_per_gene), .groups = 'drop') %>%
+	    pull(avg_strs_per_gene)
+
+	# combine summary
+	tibble(n_str = str_counts, gene_cov = gene_cov, str_redund = str_redund, avg_strs_per_gene = avg_strs_per_gene)
+    }
+
+    probe_smry = function(probe_data, req_elems) {
+	# summarise lengths
+	len_smry = probe_data %>%
+	    group_by(organism, allele) %>%
+	    skimr::skim(left_flank, right_flank, var_context_seq, probe_seq, filler_seq) %>%
+	    as_tibble
+	len_smry = len_smry %>%
+	    select(organism, var = skim_variable, allele, complete_rate, matches('character')) %>%
+	    rename_with(.cols = matches('character'), .fn = ~str_replace(.x, 'character\\.', ''))
+
+	if (0) { # just check for presence
+	    # make a list of functions each one checking for presence of a different element
+	    element_check_fns = map(req_elems, ~function(x) str_detect(x, .x))
+	    # map(element_check_fns, ~.x(probe_seqs$probe_seq[1]))
+	    # map(element_check_fns, ~.x('AAAAAACACTGCGGCTCCTGCGATCGCAAAAAAAAAAAAAAAAAAAAAAAAAA'))
+	   
+	    # check for presence of elements
+	    elem_smry = probe_data %>%
+		summarise(across(probe_seq, .fns = element_check_fns, .names = 'has_{.fn}'))
+	    elem_smry = elem_smry %>%
+		summarise(across(everything(), mean)) %>% gather('var', 'avg_true')
+	} else { # count the number of instances
+	    # make a list of functions each one checking for presence of a different element
+	    element_count_fns = map(REQ_ELEMS, ~function(x) str_count(x, .x))
+	   
+	    # count number of elements
+	    elem_smry = probe_data %>%
+		summarise(organism = organism, id = id, across(probe_seq, .fns = element_count_fns, .names = 'n_{.fn}'))
+	    elem_smry = elem_smry %>% count(across(matches('n_')), name = 'n_alleles')
+	}
+
+	# output
+	return(list(len_smry = len_smry, elem_smry = elem_smry))
+    }
+
+```
+
+# Load data
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    # selected TSS/STR pairs
+    tss_str_pairs_file = '../data/explore/tss_str_pairs.rds'
+    tss_str_pairs = readRDS(tss_str_pairs_file)
+
+    # list of filtered transcripts for tss/str summary
+    tx_info  = readRDS('../data/explore/mouse_human_tx_info_filt.rds')
+
+    # load designed array probes
+    # run the script to do this or reload data
+    cache_file = path('../data/explore/array_probes.rds'); redo = FALSE
+    if (!file_exists(cache_file) | redo) {
+	cmd = './scripts/make_arrays_max_context.R'
+	system(cmd, intern = TRUE)
+    } 
+    mpra_data = readRDS(cache_file)
+```
+
+# Define required elements
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    REQ_ELEMS = list(
+	FIVE_PRIME_ADAPT = 'ACTGGCCGCTTGACG',
+	GIBSON_ASISI = 'CACTGCGGCTCCTGCGATCGC',
+	BSAI_RECOG = 'GGTCTC',
+	GIBSON_BSAI_CUT = 'TGTCGATCGCGTCGACGAAC',
+	ASISI_CUT = 'GCGATCGC'
+    )
+```
+
+# Check that probes were made for every STR
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    setequal(
+	tss_str_pairs %>% distinct(str_id),
+	mpra_data %>% select(str_id = id) %>% distinct(str_id)
+    )
+```
+
+# Count number probes made for each reference
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    mpra_data %>% 
+	distinct(organism, id) %>%
+	count(organism, name = 'n_probes')
+```
+
+# Count number of sequence elements within each probe
+
+#. Filter out any that have multiple of any required element
+#. Make sure that all three alleles are ok, not just one
+#. Filter probes from array as well as from TSS/STR pairs list
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    probe_data = mpra_data %>% 
+	select(organism, id, probe_data) %>%
+	unnest(probe_data) %>%
+	select(organism, id, allele, probe_seq)
+
+    # make a list of functions each one checking for presence of a different element
+    element_count_fns = map(REQ_ELEMS, ~function(x) str_count(x, .x))
+   
+    # check for presence of elements
+    elem_counts = probe_data %>%
+	summarise(organism = organism, id = id, allele = allele, across(probe_seq, .fns = element_count_fns, .names = 'n_{.fn}'))
+    elem_counts %>% count(across(matches('n_')))
+
+    # filter out any with multiple matches
+    # first, find ones with only one match for each element
+    # to_keep = elem_counts %>% rowwise %>% filter(all(c_across(matches('n_')) == 1)) %>% ungroup
+    cols_to_sum = names(elem_counts)[!names(elem_counts) %in% c('organism', 'id', 'allele')]
+    to_keep = elem_counts[apply(elem_counts[,cols_to_sum], 1, FUN = function(.x) all((.x %>% unlist) == 1)),]
+
+    # above element count is per-allele count and one can have a bad match in one allele, but not all if small allele is zero length for example
+    # only keep those where all three alleles are ok
+    to_keep = to_keep %>% count(organism, id) %>% filter(n == (probe_data %>% pull(allele) %>% unique %>% length))
+
+    # keep only these
+    mpra_data = mpra_data %>% semi_join(to_keep, by = c('organism', 'id'))
+    tss_str_pairs = tss_str_pairs %>% semi_join(to_keep, by = c('organism', 'str_id' = 'id'))
+```
+
+# Check for duplicate STR ids
+
+#. Should be no change between `raw` and `unq` counts
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    list(
+	raw_counts = mpra_data %>% count(organism, name = 'n_str_ids'),
+	unq_counts = mpra_data %>% distinct(organism, id) %>% count(organism, name = 'n_str_ids')) %>%
+    map_df(~.x, .id = 'count_type') %>%
+    select(organism, count_type, n_str_ids) %>%
+    arrange(organism)
+```
+
+# Check for duplicate STR probe sequences
+
+1. This happens because of duplications in the genome
+2. Note that can have the same probe on both mm10 and hg38 arrays (just one instance, but this isn't an issue)
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    probe_seq_dups = mpra_data %>%
+	select(organism, id, right_flank, left_flank, probe_data) %>%
+	unnest(probe_data) %>%
+	select(!c(filler_len, filler_seq)) %>%
+	filter(allele == 'ref') %>%
+	group_by(organism) %>% # THIS IS IMPORTANT!
+	filter(probe_seq %in% probe_seq[duplicated(probe_seq)]) %>%
+	ungroup
+    probe_seq_dups %>% 
+	group_by(organism, probe_seq) %>%
+	mutate(dups_per_probe = probe_seq %>% length) %>%
+	group_by(organism) %>% 
+	summarise(
+	    n_dup_probes = probe_seq %>% unique %>% length,
+	    avg_dups_per_probe = mean(dups_per_probe)
+	)
+```
+
+3. An example below where same sequence is found in multiple places in the genome
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    # query window around 
+    wind = 100
+    
+    # define location of reference files
+    reffa_dir = '/projects/ps-gymreklab/resources/dbase'
+    reffas = list(
+	hg38 = path(reffa_dir, 'human', 'hg38', 'hg38.fa'),
+	mm10 = path(reffa_dir, 'mouse', 'mm10', 'mm10.fa')
+    )
+
+    # get an example
+    eg = probe_seq_dups %>%
+	nest(data = !c(organism, probe_seq)) %>%
+	slice_sample(n = 1) %>%
+	unnest(data) %>%
+	select(organism, id) %>%
+	left_join(tss_str_pairs %>% select(organism, id = str_id, chr = str_chr, pos = str_pos, end = str_end), 
+		  by = c('organism', 'id')) %>%
+	mutate(locus = sprintf('%s:%d-%d', chr, pos-100, end+100))
+    # pull sequences
+    cmds = eg %>% pull(locus) %>% map(~sprintf('samtools faidx %s %s', reffas[[unique(eg$organism)]], .x))
+    eg
+    map(cmds, ~read_lines(pipe(.x)))
+```
+
+# Dedup the arrays
+
+#. We don't want to synthesize the same sequence multiple times
+#. Only keep one instance
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    to_rem = probe_seq_dups %>%
+	group_by(organism, probe_seq) %>%
+	mutate(rep = 1:n()) %>%
+	filter(rep != 1) %>%
+	ungroup
+    to_keep = probe_seq_dups %>% anti_join(to_rem , by = c('organism', 'id'))
+
+    # filter out any with match
+    mpra_data = mpra_data %>% anti_join(to_rem, by = c('organism', 'id'))
+    tss_str_pairs = tss_str_pairs %>% anti_join(to_rem, by = c('organism', 'str_id' = 'id'))
+
+    # check that one instance remains
+    if (!
+	list(mpra = mpra_data %>% distinct(organism, id),
+	     tss_str_pairs = tss_str_pairs %>% distinct(organism, id = str_id)) %>%
+	    map(~(.x %>% semi_join(to_keep, by = c('organism', 'id')) %>% nrow) == nrow(to_keep)) %>% unlist %>% all
+	) stop('Removed extra probes')
+```
+
+# Check for positive control genes
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    # gene_list = tribble(
+    #     ~gene_id, ~gene_name, ~organism, ~check_motif,
+    #     'ENSG00000115138', 'POMC', 'hg38', 'AGC',
+    #     'ENSMUSG00000020660', 'POMC', 'mm10', 'AGC'
+    #     )
+    gene_list = tribble(
+	~gene_name, ~expected_motif,
+	'POMC'     , 'AGC',
+	# 'C10orf25' , 'AC',
+	'ZNF22-AS1', 'AC', # this is the same as C10orf25 (may not be in mouse at all)
+	'ZNF22', 'AC', # AS1 didn't come up in my protein list, but ZNF22 did
+	'HSD17B13' , 'AAC',
+	'CPSF4L'   , 'T',
+	'SLC35B1'  , 'GT',
+	'MOB3A'    , 'A',
+	'UBE3B'    , 'A',
+	'CCT6B'    , 'AC',
+	'TRIM66'   , 'CCT',
+	'ENDOV'    , 'A')
+	
+    # NOTE: we haven this info in tx_info, so no need to reload
+    # # connect to Ensembl
+    # biomarts = list(
+    #     mm10 = biomaRt::useEnsembl(
+    #         biomart = 'genes',
+    #         host = 'http://nov2020.archive.ensembl.org', 
+    #         dataset = 'mmusculus_gene_ensembl',
+    #         version = 102, verbose = TRUE),
+    #     hg38 = biomaRt::useEnsembl(
+    #         biomart = 'genes',
+    #         host = 'http://http://uswest.ensembl.org', 
+    #         dataset = 'hsapiens_gene_ensembl',
+    #         version = 104, verbose = TRUE))
+
+    # # get gene ids
+    # attr_to_get = c(gene_id = "ensembl_gene_id", gene_name = "external_gene_name")
+    # gene_ids = map(biomarts, function(.x) {
+    #     biomaRt::getBM(attributes = attr_to_get, mart = .x) %>% as_tibble
+    # })
+    # 
+    # # rename columns
+    # gene_ids = map(gene_ids, ~.x %>% rename(all_of(attr_to_get))) %>% map_df(~.x, .id = 'organism')
+
+    # # subselect those of interest
+    # gene_ids = gene_list %>% left_join(gene_ids %>% mutate(gene_name = str_to_upper(gene_name)), by = 'gene_name')
+    redo = TRUE
+```
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    # find in our list of tss/str pairs
+    pos_control_pairs = tss_str_pairs %>%
+	left_join(tx_info %>% select(organism, gene_id, gene_name), by = c('organism', 'gene_id')) %>%
+	mutate(gene_name = str_to_upper(gene_name)) %>%
+	# filter(str_detect(gene_name, regex('CCT6B', ignore_case = TRUE)))
+	left_join(gene_list %>% crossing(tibble(organism = c('hg38', 'mm10'))), ., by = c('organism', 'gene_name')) %>%
+	mutate(locus = sprintf('%s:%d-%d', str_chr, str_pos, str_end)) %>%
+	select(organism, optim_wind_adj, gene_name, gene_id, tss_chr, tss_pos, str_id, locus, expected_motif) %>%
+	left_join(mpra_data %>% select(organism, id, motif), by = c('organism', 'str_id' = 'id')) %>%
+	arrange(organism, gene_name)
+    pos_control_pairs %>% filter(organism == 'hg38')
+    pos_control_pairs %>% filter(organism == 'mm10')
+    redo = TRUE
+    # pos_control_pairs %>% filter(gene_name == 'CCT6B')
+
+    # tx_info %>% filter(str_detect(gene_name, regex('znf22', ignore_case = TRUE))) %>% select(organism, gene_id, gene_name) %>% print(n = nrow(.))
+    # tx_info %>% filter(str_detect(gene_name, regex('c10orf', ignore_case = TRUE))) %>% select(organism, gene_id, gene_name) %>% print(n = nrow(.))
+    # tss_str_pairs %>% filter(str_id == 'Human_STR_155398_A')
+    # tx_info %>% filter(str_detect(gene_name, regex('ube3b', ignore_case = TRUE))) %>% select(organism, gene_id, gene_name) %>% print(n = nrow(.))
+    # tss_str_pairs %>% 
+    #     # filter(organism == 'mm10') %>% 
+    #     # select(str_id) %>% 
+    #     filter(str_id == 'MOUSE_STR_1231170') %>%
+    #     select(organism, gene_id)
+
+```
+
+# Trim the array down to 100K total probes
+
+#. We want the m5, ref and p5 alleles for every STR
+#. Fill the remaining probe spots on the array with an extra p3 allele for some of the STRs
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    # calculate number of strs which can have an extra allele
+    extra_alleles_per_array = mpra_data %>%
+	count(organism, name = 'n_str') %>%
+	mutate(n_probes = n_str*3,
+	       extra_allele_probes = 100e3 - n_probes)
+    extra_alleles_per_array
+
+    # make a random selection
+    gen_samp = function() {
+	set.seed(123)
+	extra_alleles_per_array %>%
+	    mutate(sel_strs = map2(organism, extra_allele_probes, function(.x, .y) {
+		mpra_data %>%
+		    filter(organism == .x) %>%
+		    slice_sample(n = .y)
+	    })) %>%
+	    select(sel_strs) %>%
+	    unnest(sel_strs)
+    }
+    strs_w_extra_al = gen_samp()
+
+    # remove the p3 allele from all strs except those in strs_w_extra_al
+    select_alleles = function(data, alleles) {
+	probe_data_names = (data %>% slice(1) %>% pull(probe_data))[[1]] %>% names
+	data %>%
+	    unnest(probe_data) %>%
+	    filter(allele %in% alleles) %>%
+	    nest(probe_data = c(probe_data_names))
+    }
+    mpra_data = mpra_data %>%
+	anti_join(strs_w_extra_al, by = c('organism', 'id')) %>%
+	select_alleles(c('m5', 'ref', 'p5')) %>%
+	bind_rows(strs_w_extra_al)
+```
+
+# Check number of probes per STR
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    mpra_data %>%
+	select(organism, id, probe_data) %>%
+	unnest(probe_data) %>%
+	group_by(organism, id) %>%
+	summarise(alleles = str_c(allele, collapse = ','), .groups = 'drop') %>%
+	count(organism, alleles, name = 'n_strs') %>%
+	group_by(organism) %>%
+	mutate(tot = sum(n_strs))
+```
+
+# Summary stats on TSS/STR pairs
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    map_df(c('hg38', 'mm10') %>% set_names(.), 
+	   ~tss_gene_smry(tx_info %>% filter(organism == .x), 
+			  tss_str_pairs %>% filter(organism == .x)), .id = 'organism')
+```
+
+# Summary stats on probe sequences
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    ret = probe_smry(
+	mpra_data %>%
+	    select(organism, id, right_flank, left_flank, probe_data) %>%
+	    unnest(probe_data) %>%
+	    # select(!c(filler_len, filler_seq)),
+	    select(!filler_len),
+	c(REQ_ELEMS, NEG_CONTROL = 'XXXXXXXXXXXXXX')
+    )
+```
+
+1. Check that lengths make sense
+2. Interesting that flanking sequences are not unique ... this is probably because probe_seq itself is unique because of repeat, but the flanks are the same
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    ret$len_smry %>% arrange(organism, var, allele)
+```
+
+3. Check that we can find each of the required sequences in the probe
+   - Want all to be 1 except the negative control sequence, which shouldn't be found
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    ret$elem_smr %>% rename(n_probes = n_alleles)
+```
+
+# Examine filler sequences
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    mpra_data %>%
+	select(organism, id, probe_data) %>%
+	unnest(probe_data) %>%
+	count(filler_len, filler_seq, name = 'n_probes')
+```
+
+# Examples of probes
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = FALSE}
+    # single example troubleshoot
+    eg_alig = mpra_data %>% 
+	# slice_sample(n = 1) %>%
+	filter(id == 'MOUSE_STR_208954') %>%
+	# filter(id == 'Human_STR_1522157') %>%
+	left_join(tss_str_pairs %>% select(str_id, str_chr, str_pos, str_end), by = c('id' = 'str_id'))
+
+    p = plot_probe(eg_alig, REQ_ELEMS)
+    ggsave('test.pdf', p, w = 8, h = 3.5)
+
+```
+
+#. REF: reference sequence padded with spaces to align with probe sequences
+#. m5, ref, p3, p5: probe sequences for the -5, reference, +3 central (filler), +5 alleles
+#. elem: element annotation
+    - "5": 5' sequences
+    - "F": genomic flanking context
+    - "R": the repeat allele
+    - "3": 3' sequences
+#. Caption has:
+    - STR id
+    - STR motif
+    - Number of repeats in the reference (can be a decimal this is how HipSTR calls STRs)
+    - Locus from HipSTR and number of bp based on locus coordinates (end - pos + 1)
+    - Sequence of the repeat +/- padding pulled once more from reference directly as a check
+
+```{r echo=FALSE, fig.width = 10, fig.height = 5, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    str_ids = c('MOUSE_STR_208954', 'MOUSE_STR_1223702', 'MOUSE_STR_1145811', 'Human_STR_1626328', 'MOUSE_STR_1505744', 'Human_STR_197108')
+    eg = mpra_data %>% 
+	# slice_sample(n = 5) %>%
+	filter(id %in% str_ids) %>%
+	left_join(tss_str_pairs %>% select(str_id, str_chr, str_pos, str_end), by = c('id' = 'str_id'))
+    eg = eg %>%
+	mutate(pid = 1:n()) %>%
+	nest(alig_data = !pid) %>%
+	mutate(p = map(alig_data, ~plot_probe(.x, REQ_ELEMS)))
+    eg$p
+    # ggsave('test.pdf', eg$p[[1]], w = 8, h = 2)
+
+```
+
+# Check probe similarity
+
+#. Calculate the Levenshtein distance between `var_context_seq` of each pair of probes
+#. Use larger allele, because these are consistent in size
+#. This is too compute intensive -> move to a different script
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = FALSE}
+    mid_probes = mpra_data %>%
+	select(organism, id, motif, nrep_ref, probe_data) %>%
+	unnest(probe_data) %>%
+	filter(allele == 'p5')
+    # mid_probes %>% pull(var_context_seq) %>% nchar %>% table
+    dist_mat = map(c('hg38', 'mm10') %>% set_names(.), function(ref) {
+	.x = mid_probes %>% filter(organism == ref)
+	.x = .x %>% slice_sample(n = 10)
+	.y = .x %>% 
+	    pull(var_context_seq) %>% 
+	    set_names(.x %>% pull(id)) %>% 
+	    adist(ignore.case = TRUE)
+	.y[upper.tri(.y, diag = TRUE)] = NA
+	.y %>% as.data.frame %>%
+	    rownames_to_column(var = 'str1') %>%
+	    as_tibble
+    })
+
+```
+
+# Prep a highlighted html file with probe sequences 
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = FALSE}
+    # this is done with crayon library but could be done with shiny::tags$span, but more complicated
+    # need to take a sampling, because all 200K probes are too make for html
+    probe_alig = mpra_data %>%
+	slice_sample(n = 1e3) %>%
+	unnest(probe_data)
+
+    # get the repeat sequence
+    pa = probe_alig %>% mutate(repeat_seq = str_sub(var_context_seq, l_len+1, -r_len-1))
+
+    # define element ordering
+    elem_ord = c('FIVE_PRIME_ADAPT', 'left_flank', 'repeat_seq', 'right_flank', 'GIBSON_ASISI', 'filler_seq', 'BSAI_RECOG', 'GIBSON_BSAI_CUT')
+
+    # make a long-format table for each probe with sequence of each element as row
+    pa = pa %>%
+	select(organism, id, motif, allele, left_flank, right_flank, repeat_seq, filler_seq) %>%
+	pivot_longer(cols = !c(organism, id, motif, allele), names_to = 'elem', values_to = 'seq')
+    pa = pa %>%
+	bind_rows(crossing(pa %>% distinct(organism, id, motif, allele), REQ_ELEMS[elem_ord %>% keep(~.x %in% names(REQ_ELEMS))] %>% as_tibble %>% gather('elem', 'seq')))
+    pa = pa %>% 
+	mutate(elem = fct_relevel(elem, elem_ord),
+	       allele = fct_relevel(allele, c('m5', 'ref', 'p3', 'p5'))) %>%
+	arrange(organism, id, allele, elem)
+
+    # find the starts and stops for each element (needed for check)
+    pa = pa %>%
+	group_by(organism, id, motif, allele) %>%
+	mutate(pos = nchar(lag(seq)), pos = replace_na(pos, 1)) %>%
+	mutate(pos = cumsum(pos), end = pos + nchar(seq) - 1) %>%
+	# mutate(nchar(seq), end - pos + 1) # check
+	ungroup
+
+    if (0) {
+	# check that we have the right subsequence
+	pa %>%
+	    left_join(probe_alig %>% select(organism, id, allele, probe_seq), by = c('organism', 'id', 'allele')) %>%
+	    mutate(check = seq == str_sub(probe_seq, pos, end)) %>%
+	    count(check)
+    }
+
+    # define colors that we want to use
+    text_theme = list(FIVE_PRIME_ADAPT = crayon::red, 
+		      left_flank = crayon::blue, 
+		      repeat_seq = crayon::black$bgYellow, 
+		      right_flank = crayon::blue, 
+		      GIBSON_ASISI = crayon::magenta,
+		      filler_seq = crayon::green, 
+		      BSAI_RECOG = crayon::black, 
+		      GIBSON_BSAI_CUT = crayon::black$bgCyan)
+
+    # color each element
+    pa = map_df(names(text_theme), function(.x) {
+	pa %>%
+	    filter(elem == .x) %>%
+	    mutate(seq_hlight = text_theme[[.x]](seq))
+    })
+   
+    # stitch sequence together and final formatting and ordering
+    pa = pa %>%
+	group_by(organism, id, motif, allele) %>%
+	summarise(seq_hlight = str_c(seq_hlight, collapse = ''), .groups = 'drop') %>%
+	mutate(across(c(organism, id, motif, allele), ~black$bgWhite(.x))) %>%
+	arrange(organism, id, allele)
+
+    # write as a tsv, then recode ANSI color codes to html using "aha"
+    write_tsv(pa, 'probe_alig.tsv', col_names = TRUE)
+    system("aha --black -f probe_alig.tsv > probe_alig.html")
+    file_delete('probe_alig.tsv')
+
+```
+
+# Save array probes as tsv
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    final_array_probes = mpra_data %>%
+	select(organism, id, motif, nrep_ref, probe_data) %>%
+	unnest(probe_data) %>%
+	select(organism, id, motif, nrep_ref, allele, probe_seq)
+    final_tss_str_pairs = tss_str_pairs %>%
+	semi_join(final_array_probes, by = c('organism', 'str_id' = 'id')) %>%
+	select(organism, matches('tss_'), matches('gene_'), matches('str_'))
+    
+    # write to disk
+    out_dir = '../design'; dir_create(design)
+    write_tsv(final_array_probes,  path(out_dir, 'array_probes.tsv'))
+    write_tsv(final_tss_str_pairs, path(out_dir, 'tss_str_pairs.tsv'))
+
+```

@@ -1,0 +1,60 @@
+category	tx_type	descr
+protein_coding	protein_coding	Gene/transcipt that contains an open reading frame (ORF).
+IG_gene	IG_C_gene	Constant chain immunoglobulin gene that undergoes somatic recombination before transcription
+IG_gene	IG_D_gene	Diversity chain immunoglobulin gene that undergoes somatic recombination before transcription
+IG_gene	IG_J_gene	Joining chain immunoglobulin gene that undergoes somatic recombination before transcription
+IG_gene	IG_V_gene	Variable chain immunoglobulin gene that undergoes somatic recombination before transcription
+IG_gene	IG_LV_gene	
+TR_gene	TR_C_gene	Constant chain T cell receptor gene that undergoes somatic recombination before transcription
+TR_gene	TR_D_gene	Diversity chain T cell receptor gene that undergoes somatic recombination before transcription
+TR_gene	TR_J_gene	Joining chain T cell receptor gene that undergoes somatic recombination before transcription
+TR_gene	TR_V_gene	Variable chain T cell receptor gene that undergoes somatic recombination before transcription 
+	ribozyme	
+ncRNA	miRNA	A small RNA (~22bp) that silences the expression of target mRNA.
+ncRNA	misc_RNA	Miscellaneous RNA. A non-coding RNA that cannot be classified.
+ncRNA	piRNA	An RNA that interacts with piwi proteins involved in genetic silencing.
+ncRNA	rRNA	The RNA component of a ribosome.
+ncRNA	siRNA	A small RNA (20-25bp) that silences the expression of target mRNA through the RNAi pathway.
+ncRNA	snRNA	Small RNA molecules that are found in the cell nucleus and are involved in the processing of pre messenger RNAs
+ncRNA	snoRNA	Small RNA molecules that are found in the cell nucleolus and are involved in the post-transcriptional modification of other RNAs.
+ncRNA	tRNA	A transfer RNA, which acts as an adaptor molecule for translation of mRNA.
+ncRNA	vault_RNA	Short non coding RNA genes that form part of the vault ribonucleoprotein complex. 
+	scaRNA	
+	scRNA	
+	sRNA	
+processed_transcript	lncRNA	Long non-coding RNA: A non-coding gene/transcript >200bp in length
+processed_transcript	3prime_overlapping_ncRNA	Transcripts where ditag and/or published experimental data strongly supports the existence of long (>200bp) non-coding transcripts that overlap the 3'UTR of a protein-coding locus on the same strand.
+processed_transcript	antisense	Transcripts that overlap the genomic span (i.e. exon or introns) of a protein-coding locus on the opposite strand.
+processed_transcript	macro_lncRNA	Unspliced lncRNAs that are several kb in size.
+processed_transcript	non_coding	Transcripts which are known from the literature to not be protein coding.
+processed_transcript	retained_intron	An alternatively spliced transcript believed to contain intronic sequence relative to other, coding, transcripts of the same gene.
+processed_transcript	sense_intronic	A long non-coding transcript in introns of a coding gene that does not overlap any exons.
+processed_transcript	sense_overlapping	A long non-coding transcript that contains a coding gene in its intron on the same strand.
+processed_transcript	lincRNA	Long intergenic ncRNA: transcripts that are long intergenic non-coding RNA locus with a length >200bp. Requires lack of coding potential and may not be conserved between species. 
+processed_transcript	bidirectional_promoter_lncRNA	
+	IG_pseudogene	
+pseudogene	IG_C_pseudogene	Inactivated immunoglobulin gene
+pseudogene	IG_D_pseudogene	Inactivated immunoglobulin gene
+pseudogene	IG_J_pseudogene	Inactivated immunoglobulin gene
+pseudogene	IG_V_pseudogene	Inactivated immunoglobulin gene
+pseudogene	TR_C_pseudogene	
+pseudogene	TR_D_pseudogene	
+pseudogene	TR_J_pseudogene	
+pseudogene	TR_V_pseudogene	
+pseudogene	polymorphic_pseudogene	
+pseudogene	processed_pseudogene	
+pseudogene	unprocessed_pseudogene	
+pseudogene	transcribed_unprocessed_pseudogene	
+pseudogene	transcribed_processed_pseudogene	
+pseudogene	rRNA_pseudogene	
+pseudogene	transcribed_unitary_pseudogene	
+pseudogene	unitary_pseudogene	
+pseudogene	pseudogene	
+pseudogene	translated_unprocessed_pseudogene	
+pseudogene	translated_processed_pseudogene	
+readthrough	readthrough	A readthrough transcript has exons that overlap exons from transcripts belonging to two or more different loci (in addition to the locus to which the readthrough transcript itself belongs).
+stop_codon_readthrough	stop_codon_readthrough	The coding sequence contains a stop codon that is translated (as supported by experimental evidence), and termination occurs instead at a canonical stop codon further downstream. It is currently unknown which codon is used to replace the translated stop codon, hence it is represented by 'X' in the protein sequence
+processed_transcript	processed_transcript	Gene/transcript that doesn't contain an open reading frame (ORF).
+nonsense_mediated_decay	nonsense_mediated_decay	transcript with a premature stop codon considered likely to be subjected to targeted degradation. Nonsense-Mediated Decay is predicted to be triggered where the in-frame termination codon is found more than 50bp upstream of the final splice junction.
+	non_stop_decay	
+TEC	TEC	To be experimentally confirmed: Regions with EST clusters that have polyA features that could indicate the presence of protein coding genes. These require experimental validation, either by 5' RACE or RT-PCR to extend the transcripts, or by confirming expression of the putatively-encoded peptide with specific antibodies.

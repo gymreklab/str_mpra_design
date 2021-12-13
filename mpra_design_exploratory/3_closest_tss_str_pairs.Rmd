@@ -1,0 +1,280 @@
+---
+title: "Explore position of closest and 2nd closest STR to TSSs"
+date: "`r format(Sys.time(), '%d %B %Y')`"
+output: 
+  html_document:
+      df_print: paged
+      code_folding: hide
+      toc: true
+      toc_float: true
+      number_sections: true
+---
+
+<!-- Set with output width -->
+<style type="text/css">
+.main-container {
+    max-width: 1600px;
+    margin-left: auto;
+    margin-right: auto;
+}
+h1 {font-size: 2em}
+h2 {font-size: 1.5em}
+h3 {font-size: 1.17em}
+h4 {font-size: 1.12em}
+h5 {font-size: 0.83em}
+h6 {font-size: 0.75em}
+</style>
+
+```{r setup, include=FALSE}
+    # options
+    knitr::opts_chunk$set(echo = TRUE)
+    options(stringsAsFactors = FALSE)
+
+    # libraries
+    library(tidyverse)
+    library(cowplot)
+    library(fs)
+    library(ggrepel)
+    library(flextable)
+    library(DT)
+    # library(jsonlite)
+    # library(ggbeeswarm)
+    # library(ggh4x)
+    # library(ggforce)
+```
+
+This analysis is exploratory and not used for final design, because using an approach where all strs within a window of TSS are picked
+
+# Common bedtools functions
+
+```{r echo=TRUE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    # prepare a bed file with TSS positions
+    prep_tss_bed = function(data, chrom = NULL) {
+	data = data %>% mutate(chr = str_c('chr', chr))
+	if (!is.null(chrom)) data = data %>% filter(chr == chrom)
+	data %>%
+	    mutate(pos = tss, end = tss+1) %>% 
+	    arrange(chr, pos, end) %>%
+	    mutate(row_id = 1:n()) %>%
+	    mutate(strand = recode(strand, '1' = '+', '-1' = '-')) %>%
+	    select(chr, pos, end, gene_id, row_id, strand)
+    }
+
+    # prepare a bed files with str coordinates
+    prep_str_bed = function(data, chrom = NULL) {
+	if (!is.null(chrom)) data = data %>% filter(chr == chrom)
+	data %>%
+	    arrange(chr, pos, end) %>%
+	    mutate(row_id = 1:n()) %>%
+	    mutate(strand = '+') %>%
+	    select(chr, pos, end, id, row_id, strand)
+    }
+
+    # run some bedtools command for tss and str coordianates separately for mm10 and hg38 (hard-coded)
+    run_bedtools = function(tsss, strs, bedtools_cmd, chrom = NULL, w_dist = TRUE) {
+	# set up temporary directory
+	tmp_dir = 'tmp'; dir_create(tmp_dir)
+	bed_files = list(
+	    hg38 = list(
+		tss = tsss %>% filter(organism == 'hg38') %>% prep_tss_bed(chrom),
+		str = strs %>% filter(organism == 'hg38') %>% prep_str_bed(chrom),
+		tss_file = tempfile(tmpdir = tmp_dir),
+		str_file = tempfile(tmpdir = tmp_dir)
+	    ),
+	    mm10 = list(
+		tss = tsss %>% filter(organism == 'mm10') %>% prep_tss_bed(chrom),
+		str = strs %>% filter(organism == 'mm10') %>% prep_str_bed(chrom),
+		tss_file = tempfile(tmpdir = tmp_dir),
+		str_file = tempfile(tmpdir = tmp_dir)
+	    )
+	)
+
+	# write the bed files to temp location
+	walk(bed_files, function(.x) {
+	    write_tsv(.x$tss, .x$tss_file, col_names = FALSE)
+	    write_tsv(.x$str, .x$str_file, col_names = FALSE)
+	})
+
+	# first run bedtools intersect to find how frequently and STR overlaps a TSS
+	col.names = c(str_c('tss_', c('chr', 'pos', 'end')), 
+		      str_c('gene_', c('id', 'rid', 'strand')),
+		      str_c('str_', c('chr', 'pos', 'end', 'id', 'rid', 'strand')))
+	if (w_dist) col.names = c(col.names, 'dist')
+	ret = map_df(bed_files, function(.x) {
+	    cmd = sprintf(bedtools_cmd, .x$tss_file, .x$str_file)
+	    read_tsv(pipe(cmd), 
+		     col_names = col.names, 
+		     col_types = cols(.default = 'c'))
+	}, .id = 'organism')
+	# clean temp files
+	walk(bed_files, ~file_delete(c(.x$tss_file, .x$str_file)))
+
+	# format columns
+	ret = ret %>% mutate(across(c(matches('_(pos|end)$'), matches('_rid$')), as.integer))
+	if (w_dist) ret = ret %>% mutate(dist = as.integer(dist))
+
+	return(ret)
+    }
+```
+
+# Load pre-computed data
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    tx_info  = readRDS('../data/explore/mouse_human_tx_info_filt.rds')
+    ref_strs = readRDS('../data/explore/ref_strs_filt.rds')
+```
+
+# Find STRs closest to each TSS
+
+```{r echo=TRUE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    #  common bedtools closest parameters
+    # -D reports distance +/- relative to features in A
+    # -s/-S require same or different strandedness
+    #	* don't need this, b/c STRs are on both strands
+    # -io: ignore overlaps (close but not touching)
+    #	* interesting to know how frequently this happens
+    #   * another interesting question: when this happens is there an str close by
+    # -iu/-id: ignore upstream or downstream features
+    # -fu/-fd: inverse of iu/id
+    # -t ties resolution: can be 'all', 'first', 'last'
+
+    cache_file = path(out_dir, 'diagnostics.rds'); redo = FALSE
+    if (!file_exists(cache_file) | redo) {
+
+	### GET INFO ON TSS THAT OVERLAP STRS ###
+
+	# find TSS that have an overlapping STR
+	# -wo: for every feature in "A" report every overlapping "B" feature with a distance column
+	str_tss_olap = run_bedtools(tx_info, ref_strs, "bedtools intersect -wo -sorted -a %s -b %s")
+
+	# find the closest not overlapping STR for those TSS that have an overlapping STR
+	# -D: report signed distance relative to feature in "A"
+	# -io: ignore overlapping
+	# -t 'all': report all ties
+	str_tss_olap_closest = run_bedtools(
+	    tx_info %>% semi_join(str_tss_olap, by = c('organism', 'gene_id')), 
+	    ref_strs %>% anti_join(str_tss_olap, by = c('organism', 'chr' = 'str_chr', 'pos' = 'str_pos', 'end' = 'str_end')), 
+	    "bedtools closest -D 'a' -io -t 'all' -a %s -b %s")
+
+	# seems pretty reasonable that there would be some additional STRs near TSS that alreay overlap STRs
+	# detailed analysis below
+	# str_tss_olap_closest %>% count(sign(dist))
+	# str_tss_olap_closest %>% mutate(dist = abs(dist)) %>% skimr::skim(dist)
+
+	### CLOSEST VS. SECOND CLOSEST TSS THAT OVERLAP STRS ###
+
+	# is there a pattern of upstream or downstream STR being closest?
+
+	# find closest STR to each TSS for those TSS that don't overlap with an STR (keep things simpler)
+	closest_str = run_bedtools(
+	    tx_info %>% anti_join(str_tss_olap, by = c('organism', 'gene_id')), 
+	    ref_strs, 
+	    "bedtools closest -D 'a' -io -t 'all' -a %s -b %s")
+
+	# find second closest STR to each TSS
+	sec_closest_str = run_bedtools(
+	    tx_info %>% anti_join(str_tss_olap, by = c('organism', 'gene_id')), 
+	    ref_strs %>% anti_join(closest_str, by = c('organism', 'chr' = 'str_chr', 'pos' = 'str_pos', 'end' = 'str_end')), 
+	    "bedtools closest -D 'a' -io -t 'all' -a %s -b %s")
+
+	# save data
+	diagnostics = list(
+	    str_tss_olap         = str_tss_olap,
+	    str_tss_olap_closest = str_tss_olap_closest,
+	    closest_str          = closest_str,
+	    sec_closest_str      = sec_closest_str
+	)
+	saveRDS(diagnostics, cache_file)
+    } else { diagnostics = readRDS(cache_file) }
+```
+
+# TSSs with overlapping STR
+
+Only ~1% of TSSs have overlapping STR
+
+```{r echo=TRUE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    tx_info %>% 
+	left_join(diagnostics$str_tss_olap %>% 
+		    distinct(organism, gene_id) %>%
+		    mutate(olap_str = TRUE), by = c('organism', 'gene_id')) %>%
+	mutate(olap_str = replace_na(olap_str, FALSE)) %>%
+	count(organism, olap_str) %>%
+	group_by(organism) %>%
+	mutate(prop = n/sum(n))
+```
+
+#. Distance from closest non-overlapping STR to TSS that also has an overlapping STR
+#. Negative distance is bp is upstream of TSS
+#. STR > 1 Kb are probably less relevant than overlapping TSS
+#. No expectation for how relevant closest vs. overlapping STR is to gene expression
+
+```{r echo=TRUE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    p = diagnostics$str_tss_olap_closest %>%
+	ggplot(aes(dist)) +
+	geom_histogram(bins = 250) + 
+	theme_half_open()
+    p
+    ggsave('test.pdf', p, w = 6, h = 4)
+
+```
+
+# TSSs w/o overlapping STR
+
+#. Among "closest" more downstream than upstream, but trend seems reversed when considering 2nd closest
+
+```{r echo=TRUE, fig.width = 8, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    # check that there is no intersection between
+    # intersect(
+    #     diagnostics$closest_str %>% distinct(organism, str_chr, str_pos, str_end),
+    #     diagnostics$sec_closest_str %>% distinct(organism, str_chr, str_pos, str_end)
+    # )
+    
+    max_dist = 10e3
+    p1 = diagnostics$closest_str %>%
+	filter(abs(dist) <= max_dist) %>%
+	ggplot(aes(dist)) +
+	geom_histogram(bins = 250) + 
+	theme_half_open() +
+	theme(plot.title = element_text(size = 10, hjust = 0.5)) + 
+	labs(title = 'Closest STR')
+    p2 = diagnostics$sec_closest_str %>%
+	filter(abs(dist) <= max_dist) %>%
+	ggplot(aes(dist)) +
+	geom_histogram(bins = 250) + 
+	theme_half_open() +
+	theme(plot.title = element_text(size = 10, hjust = 0.5)) + 
+	labs(title = '2nd closest STR')
+    p = plot_grid(p1, p2, nrow = 1)
+    p
+    ggsave('test.pdf', p, w = 8, h = 4)
+
+```
+
+# Same STR closest to TSSs of multiple genes?
+
+1. Some number of cases when one STR is the closest STR to multiple genes
+
+```{r echo=TRUE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    genes_per_str = diagnostics$closest_str %>%
+	filter(abs(dist) <= max_dist) %>%
+	group_by(organism, str_id) %>%
+	summarise(n_genes_per_str = gene_id %>% unique %>% length, .groups = 'drop')
+    genes_per_str %>%
+	count(organism, n_genes_per_str, name = 'n_strs')
+```
+
+2. Take difference in TSS/STR distances for STRs that are "shared" by multiple genes
+3. In some cases, STR is really close to some gene but far from another even though it is the closest one, but in a lot of cases STR is reasonably close to TSS of both genes
+
+```{r echo=TRUE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    diagnostics$closest_str %>%
+	semi_join(genes_per_str %>% filter(n_genes_per_str > 1), by = c('organism', 'str_id')) %>%
+	group_by(organism, str_id) %>%
+	summarise(avg_diff = dist %>% abs %>% diff %>% abs %>% mean, .groups = 'drop') %>%
+	group_by(organism) %>%
+	skimr::skim(avg_diff) %>%
+	as_tibble %>%
+	select(skim_variable, organism, matches('numeric')) %>%
+	rename_with(.cols = matches('numeric'), .fn = ~str_replace(.x, 'numeric.', ''))
+```
+

@@ -1,0 +1,516 @@
+---
+title: "Titrate the window are TSSs to select a desired number of STRs for synthesis"
+date: "`r format(Sys.time(), '%d %B %Y')`"
+output: 
+  html_document:
+      df_print: paged
+      code_folding: hide
+      toc: true
+      toc_float: true
+      number_sections: true
+---
+
+<!-- Set with output width -->
+<style type="text/css">
+.main-container {
+    max-width: 1600px;
+    margin-left: auto;
+    margin-right: auto;
+}
+h1 {font-size: 2em}
+h2 {font-size: 1.5em}
+h3 {font-size: 1.17em}
+h4 {font-size: 1.12em}
+h5 {font-size: 0.83em}
+h6 {font-size: 0.75em}
+</style>
+
+```{r setup, include=FALSE}
+    # options
+    knitr::opts_chunk$set(echo = TRUE)
+    options(stringsAsFactors = FALSE)
+
+    # libraries
+    library(tidyverse)
+    library(cowplot)
+    library(fs)
+    library(ggrepel)
+    library(flextable)
+    library(DT)
+    library(progress)
+    # library(jsonlite)
+    # library(ggbeeswarm)
+    # library(ggh4x)
+    # library(ggforce)
+```
+
+# TSS/STR pair summary functions
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    # summary funciton for TSS and STR pairs
+    tss_gene_smry = function(tx_info, ref_strs, tss_str_pairs) {
+	# number of strs for a given window
+	str_counts = tss_str_pairs %>% pull(str_id) %>% unique %>% length
+
+	# gene coverage
+	# some genes may not have an STR within a certain window
+	gene_cov = tx_info %>% 
+	    select(gene_id) %>%
+	    left_join(tss_str_pairs %>% 
+			distinct(gene_id) %>%
+			mutate(in_set = TRUE), by = c('gene_id')) %>%
+	    mutate(in_set = replace_na(in_set, FALSE)) %>%
+	    count(in_set) %>%
+	    mutate(prop = n/sum(n)) %>%
+	    ungroup %>%
+	    filter(in_set) %>%
+	    pull(prop)
+
+	# calculate str coverage
+	str_cov = ref_strs %>%
+	    select(str_id = id) %>%
+	    left_join(tss_str_pairs %>% 
+			distinct(str_id) %>%
+			mutate(in_set = TRUE), by = c('str_id')) %>%
+	    mutate(in_set = replace_na(in_set, FALSE)) %>%
+	    count(in_set) %>%
+	    mutate(prop = n/sum(n)) %>%
+	    ungroup %>%
+	    filter(in_set) %>%
+	    pull(prop)
+
+	# number of genes per str -> proportion of strs that are within a given window of multiple genes
+	genes_per_str = tss_str_pairs %>%
+	    group_by(str_id) %>%
+	    summarise(n_genes_per_str = gene_id %>% unique %>% length, .groups = 'drop')
+	str_redund = genes_per_str %>%
+	    count(n_genes_per_str, name = 'n_strs') %>%
+	    mutate(prop = n_strs/sum(n_strs)) %>%
+	    filter(n_genes_per_str > 1) %>%
+	    summarise(str_redund = sum(prop), .groups = 'drop') %>%
+	    pull(str_redund)
+
+	# number of strs per gene
+	strs_per_gene = tss_str_pairs %>%
+	    group_by(gene_id) %>%
+	    summarise(n_strs_per_gene = str_id %>% unique %>% length, .groups = 'drop')
+	avg_strs_per_gene = strs_per_gene %>%
+	    summarise(avg_strs_per_gene = mean(n_strs_per_gene), .groups = 'drop') %>%
+	    pull(avg_strs_per_gene)
+
+	# combine summary
+	tibble(n_str = str_counts, gene_cov = gene_cov, str_cov = str_cov, str_redund = str_redund, avg_strs_per_gene = avg_strs_per_gene)
+    }
+
+```
+
+# Common bedtools functions
+
+```{r echo=TRUE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    # prepare a bed file with TSS positions
+    prep_tss_bed = function(data, chrom = NULL) {
+	data = data %>% mutate(chr = str_c('chr', chr))
+	if (!is.null(chrom)) data = data %>% filter(chr == chrom)
+	data %>%
+	    mutate(pos = tss, end = tss+1) %>% 
+	    arrange(chr, pos, end) %>%
+	    mutate(row_id = 1:n()) %>%
+	    mutate(strand = recode(strand, '1' = '+', '-1' = '-')) %>%
+	    select(chr, pos, end, gene_id, row_id, strand)
+    }
+
+    # prepare a bed files with str coordinates
+    prep_str_bed = function(data, chrom = NULL) {
+	if (!is.null(chrom)) data = data %>% filter(chr == chrom)
+	data %>%
+	    arrange(chr, pos, end) %>%
+	    mutate(row_id = 1:n()) %>%
+	    mutate(strand = '+') %>%
+	    select(chr, pos, end, id, row_id, strand)
+    }
+
+    # run some bedtools command for tss and str coordianates
+    run_bedtools = function(tsss, strs, bedtools_cmd, chrom = NULL, w_dist = TRUE) {
+	# set up temporary directory
+	tmp_dir = 'tmp'; dir_create(tmp_dir)
+	bed_files = list(
+	    tss = tsss %>% prep_tss_bed(chrom),
+	    str = strs %>% prep_str_bed(chrom),
+	    tss_file = tempfile(tmpdir = tmp_dir),
+	    str_file = tempfile(tmpdir = tmp_dir)
+	)
+
+	# write the bed files to temp location
+	write_tsv(bed_files$tss, bed_files$tss_file, col_names = FALSE)
+	write_tsv(bed_files$str, bed_files$str_file, col_names = FALSE)
+
+	# first run bedtools intersect to find how frequently and STR overlaps a TSS
+	col.names = c(str_c('tss_', c('chr', 'pos', 'end')), 
+		      str_c('gene_', c('id', 'rid', 'strand')),
+		      str_c('str_', c('chr', 'pos', 'end', 'id', 'rid', 'strand')))
+	if (w_dist) col.names = c(col.names, 'dist')
+	cmd = sprintf(bedtools_cmd, bed_files$tss_file, bed_files$str_file)
+	ret = read_tsv(pipe(cmd), 
+		 col_names = col.names, 
+		 col_types = cols(.default = 'c'))
+	# clean temp files
+	file_delete(c(bed_files$tss_file, bed_files$str_file))
+
+	# format columns
+	ret = ret %>% mutate(across(c(matches('_(pos|end)$'), matches('_rid$')), as.integer))
+	if (w_dist) ret = ret %>% mutate(dist = as.integer(dist))
+
+	return(ret)
+    }
+
+```
+
+# Load pre-computed data
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    tx_info  = readRDS('../data/explore/mouse_human_tx_info_filt.rds')
+    ref_strs = readRDS('../data/explore/ref_strs_filt.rds')
+    out_dir = '../data/explore'
+
+    # check reference strs
+    # ref_strs %>% filter(str_detect(motif, '/'))
+    # ref_strs %>% skimr::skim(rep_len)
+```
+
+# Find all STRs within a certain window of each TSS
+
+#. Tune window to get desired number of oligos per array
+#. Window is total bp centered around TSS
+#. Some genes may not have an STR within a given wind near its TSS: gene coverage will reflect this
+#. Can get to higher gene coverage, but this means synthesizing a lot more STRs
+#. "STR redundancy": proportion of STRs in set which are within window of multiple genes
+#. Simultaneously vary the maximum str length cutoff
+    - Optimization around a 2D surface
+
+```{r echo=TRUE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date()}
+
+    ## ORIGINAL 1D TITRATION OF WINDOW ONLY
+
+    if (0) {
+	cache_file = path(out_dir, 'gene_wind_titr.rds'); redo = FALSE
+	winds = c(250, 500, 750, 1000, 1250, 1500, 1750, 2000) %>% set_names(.)
+	if (!file_exists(cache_file) | redo) {
+	    # find all STRs within a certain window of each TSS (allow TSS and STR to overlap to keep workflow simple)
+	    # note: window added to both sides
+	    # wind = 250
+	    gene_wind_titr = map_df(winds, function(wind) {
+		print(wind)
+		map_df(c('mm10', 'hg38') %>% set_names(.), function(.x) {
+		    run_bedtools((tx_info  %>% split(.$organism))[[.x]], 
+				 (ref_strs %>% split(.$organism))[[.x]], 
+				 str_c("bedtools window -w ", wind, " -a %s -b %s"), w_dist = FALSE)
+		}, .id = 'organism')
+	    }, .id = 'wind')
+	    saveRDS(gene_wind_titr, cache_file)
+	} else { gene_wind_titr = readRDS(cache_file) }
+
+	# change column type 
+	gene_wind_titr = gene_wind_titr %>% mutate(wind = as.integer(wind)*2)
+    }
+   
+    ## 2D TITRATION OF WINDOW AND MAXIMUM STR LENGTH
+
+    # calculate the length of the large allele we'd have to synthesize
+    copy_var = 5
+    ref_strs = ref_strs %>% mutate(large = (round(nrep_ref)+copy_var)*motif_len)
+
+    cache_file = path(out_dir, 'gene_wind_titr_2d.rds'); redo = FALSE
+    winds = c(250, 500, 750, 1000, 1250, 1500, 1750, 2000, 3000) %>% set_names(.)
+    max_str_len = list(
+	# hg38 = seq(45, 60, 5) %>% set_names(.),
+	# mm10 = seq(55, 70, 5) %>% set_names(.)
+	hg38 = seq(45, 70, 5) %>% set_names(.),
+	mm10 = seq(45, 70, 5) %>% set_names(.)
+    )
+    if (!file_exists(cache_file) | redo) {
+	gene_wind_titr = map_df(winds, function(wind) {
+	    # wind = 250
+	    print(wind)
+	    map_df(c('mm10', 'hg38') %>% set_names(.), function(ref) {
+		# ref = 'mm10'
+		print(ref)
+		map_df(max_str_len[[ref]], function(l) {
+		    # l = max_str_len[[ref]][1]
+		    print(l)
+		    run_bedtools((tx_info  %>% split(.$organism))[[ref]], 
+				 (ref_strs %>% split(.$organism))[[ref]] %>% filter(large <= l), 
+				 str_c("bedtools window -w ", wind, " -a %s -b %s"), w_dist = FALSE)
+		}, .id = 'max_str_len')
+	    }, .id = 'organism')
+	}, .id = 'wind')
+	saveRDS(gene_wind_titr, cache_file)
+    } else { gene_wind_titr = readRDS(cache_file) }
+
+    # change column type 
+    gene_wind_titr = gene_wind_titr %>% mutate(wind = as.integer(wind)*2)
+```
+
+# Summarise stats on TSS/STR pairs
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    # calculate summary statistics on titration arrays
+    cache_file = path(out_dir, 'gene_wind_titr_2d_smry.rds'); redo = FALSE
+    if (!file_exists(cache_file) | redo) {
+	str_gene_smry = gene_wind_titr %>%
+	    select(organism, wind, max_str_len, gene_id, str_id) %>%
+	    nest(tss_str_pairs = !c(organism, wind, max_str_len))
+	pb <- progress_bar$new(total = nrow(str_gene_smry))
+	str_gene_smry = str_gene_smry %>%
+	    group_by(organism, wind, max_str_len) %>%
+	    summarise(smry = map2(tss_str_pairs, organism, 
+				  function(.x, .y) {
+				  pb$tick()
+				  tss_gene_smry(tx_info %>% filter(organism == .y),
+						ref_strs %>% filter(organism == .y), .x)
+				  }), .groups = 'drop')
+	str_gene_smry = str_gene_smry %>% unnest(smry)
+	saveRDS(str_gene_smry, cache_file)
+    } else { str_gene_smry = readRDS(cache_file) }
+```
+
+# Gene coverage
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    # plotting functions
+    viz_optim_plt = function(str_gene_smry, z, sigfig = 2) {
+	# tile type plot
+	# str_gene_smry %>%
+	#     mutate(label = sprintf(str_c('%0.', sigfig, 'f'), .data[[z]])) %>%
+	#     ggplot(aes(wind, max_str_len)) + 
+	#     geom_tile(aes_string(fill = z)) + 
+	#     geom_text(aes(label = label)) + 
+	#     scale_fill_viridis_c() + 
+	#     facet_wrap(~organism, scales = 'free') + 
+	#     theme_half_open() +
+	#     theme(legend.position = 'bottom')
+
+	# line plot
+	str_gene_smry %>%
+	    ggplot(aes_string('wind', z)) + 
+	    geom_point(aes(color = max_str_len)) + 
+	    geom_line(aes(color = max_str_len)) + 
+	    scale_color_viridis_d() + 
+	    # facet_wrap(~organism, scales = 'free') + 
+	    facet_wrap(~organism) + 
+	    theme_half_open() +
+	    theme(legend.position = 'bottom')
+    }
+
+```
+
+#. Possibly hg38 and mm10 have different asymptotes for gene coverage, i.e. different total number of genes where STRs are near TSS
+#. `max_str_len` has only a marginal effect compared to window size
+#. Almost no increase from 60 to 65 bp
+
+```{r echo=FALSE, fig.width = 9, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    p = viz_optim_plt(str_gene_smry, 'gene_cov', 2)
+    p
+    ggsave('test.pdf', p, w = 9, h = 4)
+
+```
+
+# STR coverage
+
+#. No asymptote, but makes sense if strs are more frequently near TSS in mm10 than hg38
+#. Again, effect of `max_str_len` is weak
+
+```{r echo=FALSE, fig.width = 9, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    p = viz_optim_plt(str_gene_smry, 'str_cov', 2)
+    p
+    ggsave('test.pdf', p, w = 9, h = 4)
+
+```
+
+# STRs per gene
+
+```{r echo=FALSE, fig.width = 9, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    p = viz_optim_plt(str_gene_smry, 'avg_strs_per_gene', 2)
+    p
+    ggsave('test.pdf', p, w = 9, h = 4)
+    
+```
+
+# STR redundancy (genes per str)
+
+```{r echo=FALSE, fig.width = 9, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    p = viz_optim_plt(str_gene_smry, 'str_redund', 2)
+    p
+    ggsave('test.pdf', p, w = 9, h = 4)
+    
+```
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = FALSE}
+    # DEPRECATED: table summary for a single factor optimization of window size only
+    ft = str_gene_smry %>%
+	pivot_wider(id_cols = wind, names_from = organism, 
+		    values_from = c(n_str, gene_cov, str_redund, avg_strs_per_gene)) %>%
+	select(wind, contains('mm10'), contains('hg38')) %>%
+	mutate(across(c(contains('gene_cov'), contains('str_redund')), ~sprintf('%0.1f%%', .x*100))) %>%
+	mutate(across(contains('avg_strs_per_gene'), ~sprintf('%0.2f', .x)))
+    header = crossing(line1 = c('hg38', 'mm10'), 
+		      line2 = c('n_str', 'gene_cov', 'str_redund', 'avg_strs_per_gene')) %>%
+	unite('col_keys', c('line2', 'line1'), remove = FALSE) %>%
+	add_row(col_keys = 'wind', line1 = NA_character_, line2 = 'wind')
+    ft %>%
+	flextable %>%
+	set_header_df(mapping = header, key = "col_keys") %>%
+	merge_h(part = "header") %>%
+	# merge_v(j = "Species", part = "header") %>%
+	theme_zebra
+	# colformat_double(j = 4:dim(smry_tbl)[2], digits = 2)
+```
+
+# Find optimal window value for mm10 and hg38
+
+#. Want about 100K probes -> 100/3K STRs b/c we'll have 3 variants per STR synthesized
+#. Set `max_str_len` to 60 bp based on previous results
+#. Interpolate the optimal window for each organism
+#. Adjust windows down slightly and round to an even number to not overshoot the number of STR that can be fit on an array
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    # set max_str_len
+    max_str_len = 60
+```
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    n_str = floor(100e3/3)
+    optim_wind = str_gene_smry %>%
+	filter(max_str_len == !!max_str_len) %>%
+	select(organism, wind, n_str) %>%
+	nest(data = !organism) %>%
+	group_by(organism) %>%
+	summarise(fn = map(data, ~approxfun(x = .x$n_str, y = .x$wind, rule = 1)), .groups = 'drop') %>%
+	mutate(optim_wind = map_dbl(fn, ~.x(n_str)))
+
+    # adjust windows
+    optim_wind = optim_wind %>%
+	# mutate(optim_wind_adj = signif(optim_wind*0.99, 2))
+	mutate(optim_wind_adj = signif(optim_wind*0.99, 2))
+    optim_wind %>% select(organism, optim_wind, optim_wind_adj)
+```
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    # find set of optimized TSS/STR pairs
+    cache_file = path(out_dir, 'tss_str_pairs.rds'); redo = FALSE
+    if (!file_exists(cache_file) | redo) {
+	tss_str_pairs = optim_wind %>%
+	    select(organism, optim_wind_adj) %>%
+	    mutate(tss_str_pairs = map2(organism, optim_wind_adj, function(.x, .y) {
+		run_bedtools(tx_info  %>% filter(organism == .x),
+			     ref_strs %>% filter(organism == .x) %>% filter(large <= max_str_len),
+			     str_c("bedtools window -w ", .y/2, " -a %s -b %s"), w_dist = FALSE)
+	    }))
+	# unnest
+	tss_str_pairs = tss_str_pairs %>% unnest(tss_str_pairs)
+
+	# check
+	# tss_str_pairs %>% distinct(organism, str_id) %>% count(organism)
+
+	saveRDS(tss_str_pairs, cache_file)
+    } else { tss_str_pairs = readRDS(cache_file) }
+
+    # tss_str_pairs %>% distinct(organism, str_id) %>% count(organism)
+```
+
+# TSS/STR summary for optimized window
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+     tss_str_pairs %>%
+	select(organism, wind = optim_wind_adj, gene_id, str_id) %>%
+	nest(tss_str_pairs = !c(organism, wind)) %>%
+	group_by(organism, wind) %>%
+	summarise(smry = map2(tss_str_pairs, organism, 
+			      ~tss_gene_smry(tx_info %>% filter(organism == .y), 
+					     ref_strs %>% filter(organism == .y), .x)), .groups = 'drop') %>%
+	unnest(smry)
+```
+
+# Check that all excluded STRs fall outside the window of any TSS
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    smpl_prop = 0.05
+    # .x = 'mm10'; .y = 2400; .z = 3
+    str_excl_check = optim_wind %>%
+	mutate(str_exclusion_check = map2(organism, optim_wind_adj, function(.x, .y) {
+	    map_df(1:19, function(.z) {
+		print(.z)
+		ref_strs %>%
+		    anti_join(tss_str_pairs, by = c('organism', 'id' = 'str_id')) %>%
+		    filter(large <= max_str_len) %>%
+		    filter(organism == .x, chr == str_c('chr', .z)) %>%
+		    select(organism, id, pos) %>%
+		    slice_sample(prop = smpl_prop) %>% # subsample; don't need to check all
+		    select(id, pos) %>%
+		    crossing(tx_info %>% filter(organism == .x, chr == .z) %>% select(gene_id, tss)) %>% # this is essentially like crossing
+		    mutate(dist = abs(tss - pos)) %>%
+		    count(dist <= .y/2)
+	    }, .id = 'chr')
+	})) %>% unnest(str_exclusion_check)
+
+```
+
+Should all be `FALSE`, i.e. no strs that are less than the window distance to any tss
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    str_excl_check %>% select(organism, chr, `dist <= .y/2`, n)
+
+    # one-off checks
+    # tx_info %>% filter(str_detect(gene_name, regex('znf22$', ignore_case = TRUE)))
+    #     # select(organism, gene_id, gene_name)
+    # ref_strs %>% filter(id == 'Human_STR_155398')
+    # tss_str_pairs %>% filter(str_id == 'Human_STR_155398')
+    # ref_strs %>% filter(id == 'MOUSE_STR_1231170')
+    # tss_str_pairs %>% filter(str_id == 'MOUSE_STR_1231170')
+```
+
+# Check motif length distribution
+
+#. Reference set vs. selected STRs
+
+```{r echo=FALSE, fig.width = 9, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    p = bind_rows(
+	    ref_strs %>% mutate(set = 'all'),
+	    ref_strs %>% 
+		semi_join(tss_str_pairs %>% distinct(organism, str_id), by = c('organism', 'id' = 'str_id')) %>%
+		mutate(set = 'selected')
+	) %>%
+        count(organism, set, motif_len) %>%
+	group_by(organism, set) %>%
+	mutate(prop = n/sum(n)) %>%
+	ggplot(aes(motif_len, prop, fill = set)) + 
+	geom_bar(stat = 'identity', position = 'dodge') +
+	scale_fill_brewer(palette = 'Set1') + 
+	facet_wrap(~organism) + 
+	theme_half_open() +
+	scale_x_continuous(breaks = scales::breaks_width(width = 1))
+    p
+    ggsave('test.pdf', p, w = 9, h = 4)
+```
+
+# Check on distribution by chromosome
+
+```{r echo=FALSE, fig.width = 9, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
+    p = bind_rows(
+	    ref_strs %>% mutate(set = 'all'),
+	    ref_strs %>% 
+		semi_join(tss_str_pairs %>% distinct(organism, str_id), by = c('organism', 'id' = 'str_id')) %>%
+		mutate(set = 'selected')
+	) %>%
+        count(organism, set, chr) %>%
+	group_by(organism, set) %>%
+	mutate(prop = n/sum(n)) %>%
+	mutate(chr = fct_relevel(chr, str_c('chr', 1:22))) %>%
+	ggplot(aes(chr, prop, fill = set)) + 
+	geom_bar(stat = 'identity', position = 'dodge') +
+	scale_fill_brewer(palette = 'Set1') + 
+	facet_wrap(~organism) + 
+	theme_half_open() +
+	theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5))
+    p
+    ggsave('test.pdf', p, w = 9, h = 4)
+```

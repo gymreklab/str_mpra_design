@@ -185,35 +185,10 @@ h6 {font-size: 0.75em}
 #. Can get to higher gene coverage, but this means synthesizing a lot more STRs
 #. "STR redundancy": proportion of STRs in set which are within window of multiple genes
 #. Simultaneously vary the maximum str length cutoff
+    - Cutoff for homopolymers is always 30bp
     - Optimization around a 2D surface
 
 ```{r echo=TRUE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date()}
-
-    ## ORIGINAL 1D TITRATION OF WINDOW ONLY
-
-    if (0) {
-	cache_file = path(out_dir, 'gene_wind_titr.rds'); redo = FALSE
-	winds = c(250, 500, 750, 1000, 1250, 1500, 1750, 2000) %>% set_names(.)
-	if (!file_exists(cache_file) | redo) {
-	    # find all STRs within a certain window of each TSS (allow TSS and STR to overlap to keep workflow simple)
-	    # note: window added to both sides
-	    # wind = 250
-	    gene_wind_titr = map_df(winds, function(wind) {
-		print(wind)
-		map_df(c('mm10', 'hg38') %>% set_names(.), function(.x) {
-		    run_bedtools((tx_info  %>% split(.$organism))[[.x]], 
-				 (ref_strs %>% split(.$organism))[[.x]], 
-				 str_c("bedtools window -w ", wind, " -a %s -b %s"), w_dist = FALSE)
-		}, .id = 'organism')
-	    }, .id = 'wind')
-	    saveRDS(gene_wind_titr, cache_file)
-	} else { gene_wind_titr = readRDS(cache_file) }
-
-	# change column type 
-	gene_wind_titr = gene_wind_titr %>% mutate(wind = as.integer(wind)*2)
-    }
-   
-    ## 2D TITRATION OF WINDOW AND MAXIMUM STR LENGTH
 
     # calculate the length of the large allele we'd have to synthesize
     copy_var = 5
@@ -237,8 +212,11 @@ h6 {font-size: 0.75em}
 		map_df(max_str_len[[ref]], function(l) {
 		    # l = max_str_len[[ref]][1]
 		    print(l)
-		    run_bedtools((tx_info  %>% split(.$organism))[[ref]], 
-				 (ref_strs %>% split(.$organism))[[ref]] %>% filter(large <= l), 
+		    run_bedtools(tx_info  %>% filter(organism == ref), 
+				 ref_strs %>% 
+				     filter(organism == ref) %>%
+				     filter((motif_len == 1 & large <= 30) |
+					    (motif_len != 1 & large <= l)), 
 				 str_c("bedtools window -w ", wind, " -a %s -b %s"), w_dist = FALSE)
 		}, .id = 'max_str_len')
 	    }, .id = 'organism')
@@ -248,6 +226,16 @@ h6 {font-size: 0.75em}
 
     # change column type 
     gene_wind_titr = gene_wind_titr %>% mutate(wind = as.integer(wind)*2)
+
+    # check lengths
+    if (0) {
+	gene_wind_titr %>% 
+	    distinct(organism, str_id) %>%
+	    left_join(ref_strs %>% select(organism, motif_len, id, large), by = c('organism', 'str_id' = 'id')) %>%
+	    count(motif_len, check = large > 30) %>%
+	    pivot_wider(id_cols = motif_len, names_from = check, values_from = n, names_prefix = 'large>30_')
+    }
+
 ```
 
 # Summarise stats on TSS/STR pairs
@@ -303,7 +291,6 @@ h6 {font-size: 0.75em}
 
 ```
 
-#. Possibly hg38 and mm10 have different asymptotes for gene coverage, i.e. different total number of genes where STRs are near TSS
 #. `max_str_len` has only a marginal effect compared to window size
 #. Almost no increase from 60 to 65 bp
 
@@ -368,13 +355,14 @@ h6 {font-size: 0.75em}
 # Find optimal window value for mm10 and hg38
 
 #. Want about 100K probes -> 100/3K STRs b/c we'll have 3 variants per STR synthesized
-#. Set `max_str_len` to 60 bp based on previous results
+#. Set `max_str_len` to 60 bp based on previous results, unless homopolymer in which case `max_str_len` = 30 bp
 #. Interpolate the optimal window for each organism
 #. Adjust windows down slightly and round to an even number to not overshoot the number of STR that can be fit on an array
 
 ```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
     # set max_str_len
-    max_str_len = 60
+    max_str_len      = 60
+    max_str_len_hpol = 30
 ```
 
 ```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
@@ -402,7 +390,10 @@ h6 {font-size: 0.75em}
 	    select(organism, optim_wind_adj) %>%
 	    mutate(tss_str_pairs = map2(organism, optim_wind_adj, function(.x, .y) {
 		run_bedtools(tx_info  %>% filter(organism == .x),
-			     ref_strs %>% filter(organism == .x) %>% filter(large <= max_str_len),
+			     ref_strs %>% 
+				 filter(organism == .x) %>% 
+				 filter((motif_len == 1 & large <= 30) |
+					(motif_len != 1 & large <= max_str_len)), 
 			     str_c("bedtools window -w ", .y/2, " -a %s -b %s"), w_dist = FALSE)
 	    }))
 	# unnest
@@ -441,7 +432,8 @@ h6 {font-size: 0.75em}
 		print(.z)
 		ref_strs %>%
 		    anti_join(tss_str_pairs, by = c('organism', 'id' = 'str_id')) %>%
-		    filter(large <= max_str_len) %>%
+		    filter((motif_len == 1 & large <= 30) |
+			   (motif_len != 1 & large <= max_str_len)) %>% 
 		    filter(organism == .x, chr == str_c('chr', .z)) %>%
 		    select(organism, id, pos) %>%
 		    slice_sample(prop = smpl_prop) %>% # subsample; don't need to check all
@@ -457,7 +449,7 @@ h6 {font-size: 0.75em}
 Should all be `FALSE`, i.e. no strs that are less than the window distance to any tss
 
 ```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
-    str_excl_check %>% select(organism, chr, `dist <= .y/2`, n)
+    str_excl_check %>% select(organism, chr, `dist <= .y/2`, n) # %>% print(n = nrow(.))
 
     # one-off checks
     # tx_info %>% filter(str_detect(gene_name, regex('znf22$', ignore_case = TRUE)))
@@ -490,6 +482,7 @@ Should all be `FALSE`, i.e. no strs that are less than the window distance to an
 	scale_x_continuous(breaks = scales::breaks_width(width = 1))
     p
     ggsave('test.pdf', p, w = 9, h = 4)
+
 ```
 
 # Check on distribution by chromosome
@@ -513,4 +506,5 @@ Should all be `FALSE`, i.e. no strs that are less than the window distance to an
 	theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5))
     p
     ggsave('test.pdf', p, w = 9, h = 4)
+    
 ```

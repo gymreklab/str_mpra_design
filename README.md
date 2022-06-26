@@ -47,3 +47,7 @@ Set of analysis scripts to create a set of mouse and human arrays for the MPRA p
 		1. `design/array_probes.tsv`
 		1. `design/probe_alig.html`: this requires `aha` command line tool
 		1. `design/tss_str_pairs.tsv`
+1. `7_split_probe_components.R`
+	1. Script added later to make a detailed `.tsv` with probe subsequences split out from the probe sequence
+	1. Input is `data/explore/array_probes_v4.rds`
+	1. Output is `v4_121321_30bp/array_probes_split.tsv` - uploaded to Gdrive

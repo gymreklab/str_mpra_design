@@ -31,7 +31,10 @@ nohup*
 
 # untracked data
 data/
+v3_12092
+v4_121321_30bp
 
 # other large files
 *.gz
 *.bed
+

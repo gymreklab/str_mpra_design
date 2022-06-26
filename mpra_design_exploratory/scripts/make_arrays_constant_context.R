@@ -1,7 +1,7 @@
 #!/home/momaksimov/anaconda3/envs/r4.2/bin/Rscript
 
 # about: first attempt at format script to make probes from tss/str pairs
-# this is behind version of make_arrays_max_context, whic is plan of record
+# this is behind version of make_arrays_max_context, which is plan of record
 
 # clean variables
 rm(list = ls())

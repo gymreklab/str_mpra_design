@@ -46,7 +46,7 @@ h6 {font-size: 0.75em}
 # Query TSS for human and mouse transcripts
 
 ```{r cache = TRUE, cache.extra = Sys.Date()}
-    out_dir = path('../data/explore'); dir_create(out_dir)
+    out_dir = path('data/explore'); dir_create(out_dir)
     out_file = path(out_dir, 'mouse_human_tx_info.rds'); redo = FALSE
     if (!file_exists(out_file) | redo) {
 		# connect to Ensembl

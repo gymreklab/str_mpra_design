@@ -210,7 +210,7 @@ h6 {font-size: 0.75em}
 # Save list of filtered reference strs
 
 ```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
-    out_dir = path('../data/explore'); dir_create(out_dir)
+    out_dir = path('data/explore'); dir_create(out_dir)
     out_file = path(out_dir, 'ref_strs_filt.rds')
     saveRDS(ref_strs, out_file)
 ```

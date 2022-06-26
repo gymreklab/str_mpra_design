@@ -293,15 +293,19 @@ h6 {font-size: 0.75em}
 
 ```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
     # selected TSS/STR pairs
-    tss_str_pairs_file = '../data/explore/tss_str_pairs.rds'
+    tss_str_pairs_file = 'data/explore/tss_str_pairs.rds'
     tss_str_pairs = readRDS(tss_str_pairs_file)
 
     # list of filtered transcripts for tss/str summary
-    tx_info  = readRDS('../data/explore/mouse_human_tx_info_filt.rds')
+    tx_info  = readRDS('data/explore/mouse_human_tx_info_filt.rds')
+```
 
+# Generate probes
+
+```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
     # load designed array probes
     # run the script to do this or reload data
-    cache_file = path('../data/explore/array_probes.rds'); redo = FALSE
+    cache_file = path('data/explore/array_probes.rds'); redo = FALSE
     if (!file_exists(cache_file) | redo) {
 		source('scripts/make_arrays_max_context.R')
 		# cmd = 'Rscript scripts/make_arrays_max_context.R'

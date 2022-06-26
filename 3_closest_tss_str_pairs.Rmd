@@ -120,8 +120,8 @@ This analysis is exploratory and not used for final design, because using an app
 # Load pre-computed data
 
 ```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
-    tx_info  = readRDS('../data/explore/mouse_human_tx_info_filt.rds')
-    ref_strs = readRDS('../data/explore/ref_strs_filt.rds')
+    tx_info  = readRDS('data/explore/mouse_human_tx_info_filt.rds')
+    ref_strs = readRDS('data/explore/ref_strs_filt.rds')
 ```
 
 # Find STRs closest to each TSS
@@ -137,7 +137,7 @@ This analysis is exploratory and not used for final design, because using an app
     # -iu/-id: ignore upstream or downstream features
     # -fu/-fd: inverse of iu/id
     # -t ties resolution: can be 'all', 'first', 'last'
-	out_dir = '../data/explore'
+	out_dir = 'data/explore'
     cache_file = path(out_dir, 'diagnostics.rds'); redo = FALSE
     if (!file_exists(cache_file) | redo) {
 

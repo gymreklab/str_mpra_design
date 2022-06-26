@@ -47,7 +47,7 @@ h6 {font-size: 0.75em}
 # Load pre-computed data
 
 ```{r echo=FALSE, fig.width = 6, fig.height = 4, fig.align = 'center', cache = TRUE, cache.extra = Sys.Date(), eval = TRUE}
-    ref_strs = readRDS('../data/explore/ref_strs_filt.rds')
+    ref_strs = readRDS('data/explore/ref_strs_filt.rds')
     
     # calculate the repeal length
     ref_strs = ref_strs %>% 

@@ -5,6 +5,7 @@ Set of analysis scripts to create a set of mouse and human arrays for the MPRA p
 1. `1_transcript_filtering.Rmd` 
 	1. Pull mouse and human transcripts from EMBL
 	1. Filter by transcript type - "protein coding"
+		1. Needs `biotypes.tsv`
 	1. Keep top transcript for each gene to eliminate redundance. Use transcript support level for this.
 	1. Check final number of transcripts per chromosome after filtering
 	1. Outputs are saved to R data files:
@@ -44,5 +45,5 @@ Set of analysis scripts to create a set of mouse and human arrays for the MPRA p
 	1. Outputs
 		1. `data/explore/array_probes.rds`
 		1. `design/array_probes.tsv`
-		1. `design/probe_alig.html`
+		1. `design/probe_alig.html`: this requires `aha` command line tool
 		1. `design/tss_str_pairs.tsv`

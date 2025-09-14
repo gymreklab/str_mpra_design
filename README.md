@@ -1,4 +1,6 @@
-# 111821_mouse_human_array_design
+# STR MPRA design
+
+This repository contains information on design of the hSTR oligo pool used in Zhang, et al. "Systematic evaluation of the impact of promoter proximal short tandem repeats on expression". While scripts here generate human and mouse libraries, only the human library was studied in that manuscript.
 
 Set of analysis scripts to create a set of mouse and human arrays for the MPRA project. All `.Rmd` scripts are RMarkdown notebooks with associated rendered `.html` reported using `knitr`. See description for each below.
 
